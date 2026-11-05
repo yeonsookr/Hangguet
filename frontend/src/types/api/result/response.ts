@@ -52,7 +52,7 @@ export interface SpeechMetrics {
   speedDeviationPct: number;
   trailingOffRatio: number;
   pitchRangeSt: number;
-  /** 말하는 동안 면접관을 바라본 시간 비율(%). 계산하지 않아 항상 null */
+  /** 면접 동안 면접관을 바라본 시간 비율(%). 화면이 브라우저에서 재어 5.8로 보낸 값이고, 받지 못했으면 null */
   gazeRatio: number | null;
 }
 
@@ -90,12 +90,59 @@ export interface ReplayItem {
   question: string;
   /** 질문을 낸 일시. startedAt과의 차이(초)가 영상 속 질문 위치(마커) */
   questionCreatedAt: OffsetDateTime;
-  /** 답변 글. 재생 중 자막(답변 단위) */
-  answer: string;
-  /** 답변 제출 일시 */
-  answerCreatedAt: OffsetDateTime;
-  /** 질문별 3단계 */
-  grade: Grade;
+  /** 답변 글. 재생 중 자막(답변 단위). 답하지 않은 질문이면 null */
+  answer: string | null;
+  /** 답변 제출 일시. 답하지 않은 질문이면 null */
+  answerCreatedAt: OffsetDateTime | null;
+  /** 질문별 3단계. 답하지 않은 질문이면 null */
+  grade: Grade | null;
+  /** 다시보기 타임라인(화상만). 채팅 · 답하지 않은 질문 · 만들지 못한 답변은 null */
+  timeline: ReplayTimeline | null;
+}
+
+/** 체크포인트 이유. 인상 6항목(STABILITY ~ TRUST)과 음성 3개(TRAILING_OFF · FILLER · LONG_PAUSE) */
+export type TimelineMetric =
+  | "STABILITY"
+  | "CONFIDENCE"
+  | "EXPRESSION"
+  | "EMOTION"
+  | "LIKEABILITY"
+  | "TRUST"
+  | "TRAILING_OFF"
+  | "FILLER"
+  | "LONG_PAUSE";
+
+/** 곡선의 1초. 시각은 영상 위치(초) */
+export interface TimelinePoint {
+  at: number;
+  /** 그 면접 평균이 0인 표준화 값. 음수면 평소보다 아쉬움 */
+  value: number;
+}
+
+export interface TimelineReason {
+  metric: TimelineMetric;
+  /** 음성 이유의 앞뒤 5초 횟수. 인상 이유면 null */
+  count: number | null;
+  /** 보완할 점 */
+  text: string;
+}
+
+/** 평소보다 유난히 낮은 지점 */
+export interface TimelineCheckpoint {
+  /** 가장 낮은 지점(영상 위치, 초) */
+  at: number;
+  start: number;
+  end: number;
+  value: number;
+  reasons: TimelineReason[];
+}
+
+/** 6.4 다시보기 타임라인(화상만). 그 답변 동안의 면접 흐름 */
+export interface ReplayTimeline {
+  /** 1초 간격 */
+  points: TimelinePoint[];
+  /** 시간 순 */
+  checkpoints: TimelineCheckpoint[];
 }
 
 /** 6.4 녹화 영상 상태 */
@@ -112,8 +159,10 @@ export interface ReplayResponse {
   companyName: string;
   /** 지원 직무 */
   jobTitle: string;
-  /** 녹화 기준 시각(면접 시작 일시). 상단 날짜도 이 값 */
+  /** 면접 시작 일시. 상단 날짜 */
   startedAt: OffsetDateTime;
+  /** 녹화 영상의 0초에 해당하는 시각. 채팅이거나 이전 면접 · 녹화 시작 시각을 얻지 못했으면 null(이때는 startedAt이 기준) */
+  recordingStartedAt: OffsetDateTime | null;
   /** 녹화 영상 상태. READY 재생 가능, MERGING 녹화 합치기 중(10초마다 다시 조회), FAILED 합치기 실패. 채팅이면 null */
   videoStatus: VideoStatus | null;
   /** 녹화 영상 주소. videoStatus가 READY일 때만 값이 있다(웹 Swagger 6.4) */

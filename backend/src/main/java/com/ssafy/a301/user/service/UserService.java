@@ -1,5 +1,6 @@
 package com.ssafy.a301.user.service;
 
+import com.ssafy.a301.alarm.repository.PracticeAlarmRepository;
 import com.ssafy.a301.auth.jwt.AccessTokens;
 import com.ssafy.a301.auth.jwt.AuthProperties;
 import com.ssafy.a301.auth.repository.RefreshTokenStore;
@@ -13,12 +14,15 @@ import com.ssafy.a301.storage.repository.UploadKeyStore;
 import com.ssafy.a301.storage.s3.PresignedUrl;
 import com.ssafy.a301.storage.s3.S3FileStorage;
 import com.ssafy.a301.storage.s3.S3Properties;
+import com.ssafy.a301.user.domain.SocialProvider;
 import com.ssafy.a301.user.domain.User;
 import com.ssafy.a301.user.dto.UserDtos.MeResponse;
 import com.ssafy.a301.user.dto.UserDtos.NicknameChangeResponse;
 import com.ssafy.a301.user.dto.UserDtos.UploadUrlResponse;
 import com.ssafy.a301.user.mapper.UserMapper;
 import com.ssafy.a301.user.repository.UserRepository;
+import com.ssafy.a301.user.repository.UserSocialAccountRepository;
+import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -49,6 +53,8 @@ public class UserService {
     private final S3Properties storageProperties;
     private final UploadKeyStore uploadKeys;
     private final RefreshTokenStore refreshTokens;
+    private final UserSocialAccountRepository socialAccounts;
+    private final PracticeAlarmRepository practiceAlarms;
     private final TransactionTemplate transactions;
 
     public UserService(
@@ -61,6 +67,8 @@ public class UserService {
             S3Properties storageProperties,
             UploadKeyStore uploadKeys,
             RefreshTokenStore refreshTokens,
+            UserSocialAccountRepository socialAccounts,
+            PracticeAlarmRepository practiceAlarms,
             TransactionTemplate transactions) {
         this.users = users;
         this.practices = practices;
@@ -71,6 +79,8 @@ public class UserService {
         this.storageProperties = storageProperties;
         this.uploadKeys = uploadKeys;
         this.refreshTokens = refreshTokens;
+        this.socialAccounts = socialAccounts;
+        this.practiceAlarms = practiceAlarms;
         this.transactions = transactions;
     }
 
@@ -87,8 +97,11 @@ public class UserService {
                             locked.changeNickname(nickname.strip());
                             return locked;
                         });
+        SocialProvider provider = connectedProvider(userId);
         return UserMapper.toNicknameChange(
                 user,
+                user.hasPassword() ? null : provider,
+                user.hasPassword() ? provider : null,
                 storage.presignDownload(user.getProfileImageKey()),
                 currentStreak(userId),
                 accessTokens.issue(userId, user.getNickname()),
@@ -149,16 +162,25 @@ public class UserService {
 
     /**
      * 탈퇴(2.7). 행은 남기고 deleted_at만 기록한 뒤 모든 기기의 리프레시 토큰을 폐기한다. 이후 로그인·재발급·API 호출은 탈퇴 회원을 조회하지 않아
-     * 막힌다. soft delete라 개인정보·프로필 사진은 지우지 않는다(최종 파기 시점은 B-6).
+     * 막힌다. soft delete라 개인정보·프로필 사진은 지우지 않는다(최종 파기 시점은 B-6). 소셜 회원은 비밀번호 없이 탈퇴하고, 소셜 연결도 탈퇴 처리해 같은
+     * 소셜 계정으로 다시 가입할 수 있다. 연습 알림은 저장한 카카오 토큰과 함께 지운다.
      */
     public void withdraw(long userId, String password) {
         transactions.executeWithoutResult(
                 status -> {
                     User user = lockedUser(userId);
-                    if (!passwords.matches(password, user.getPasswordHash())) {
-                        throw new ApiException(ErrorCode.PASSWORD_MISMATCH);
+                    if (user.hasPassword()) {
+                        if (password == null || password.isBlank()) {
+                            throw new FieldValidationException("password", "필수 값입니다.");
+                        }
+                        if (!passwords.matches(password, user.getPasswordHash())) {
+                            throw new ApiException(ErrorCode.PASSWORD_MISMATCH);
+                        }
                     }
-                    user.withdraw(KoreaTime.now());
+                    OffsetDateTime now = KoreaTime.now();
+                    user.withdraw(now);
+                    socialAccounts.withdrawAll(userId, now);
+                    practiceAlarms.deleteByUserId(userId);
                 });
         // 탈퇴는 이미 저장됐다. 남은 토큰은 재발급에서 탈퇴 회원으로 거절되므로 실패해도 기록만 남긴다.
         try {
@@ -182,11 +204,19 @@ public class UserService {
                 .orElseThrow(() -> new ApiException(ErrorCode.UNAUTHORIZED));
     }
 
+    // 소셜 회원은 가입한 제공자(socialProvider), 이메일 회원은 연결한 제공자(linkedProvider)로 나눠 보낸다
     private MeResponse toMe(User user) {
+        SocialProvider provider = connectedProvider(user.getId());
         return UserMapper.toMe(
                 user,
+                user.hasPassword() ? null : provider,
+                user.hasPassword() ? provider : null,
                 storage.presignDownload(user.getProfileImageKey()),
                 currentStreak(user.getId()));
+    }
+
+    private SocialProvider connectedProvider(long userId) {
+        return socialAccounts.findActiveProvider(userId).orElse(null);
     }
 
     private int currentStreak(long userId) {

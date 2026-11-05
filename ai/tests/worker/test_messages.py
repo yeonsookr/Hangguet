@@ -5,8 +5,16 @@ from typing import Any
 
 import pytest
 
-from app.common.answer import SpeechToken, VoiceMetrics, is_java_blank
-from app.common.session import InterviewMode
+from app.common.answer import (
+    ImpressionSample,
+    SpeechToken,
+    SttGap,
+    TimelineInput,
+    VoiceMetrics,
+    is_java_blank,
+)
+from app.common.cover_letter import CoverLetterItem
+from app.common.session import InterviewMode, Persona
 from app.worker.messages import (
     Claim,
     ClaimType,
@@ -40,7 +48,9 @@ def plan(**overrides: Any) -> dict[str, Any]:
         "requestedAt": "2026-10-22T14:03:13+09:00",
         "companyName": "한끗전자",
         "jobTitle": "백엔드 개발",
-        "coverLetter": "조회 응답 시간을 40% 줄였습니다.",
+        "coverLetterItems": [
+            {"question": "지원 동기", "answer": "조회 응답 시간을 40% 줄였습니다."}
+        ],
     }
     return _apply(data, overrides)
 
@@ -54,6 +64,7 @@ def score(**overrides: Any) -> dict[str, Any]:
         "requestedAt": "2026-10-22T14:03:13+09:00",
         "answerId": 903,
         "mode": "VIDEO",
+        "persona": "DEVIL",
         "seq": 3,
         "question": "응답 시간을 40% 줄인 과정은?",
         "criteria": "원인 분석 · 수치 근거",
@@ -89,7 +100,9 @@ def evaluate(**overrides: Any) -> dict[str, Any]:
         "sessionId": 55,
         "requestedAt": "2026-10-22T14:03:13+09:00",
         "mode": "CHAT",
-        "coverLetter": "조회 응답 시간을 40% 줄였습니다.",
+        "coverLetterItems": [
+            {"question": "지원 동기", "answer": "조회 응답 시간을 40% 줄였습니다."}
+        ],
         "claims": [claim()],
         "answers": [answer()],
     }
@@ -121,7 +134,7 @@ def test_parses_plan_job() -> None:
         requested_at=REQUESTED_AT,
         company_name="한끗전자",
         job_title="백엔드 개발",
-        cover_letter="조회 응답 시간을 40% 줄였습니다.",
+        cover_letter_items=(CoverLetterItem("지원 동기", "조회 응답 시간을 40% 줄였습니다."),),
     )
 
 
@@ -132,6 +145,7 @@ def test_parses_score_answer_job_from_spec_example() -> None:
         requested_at=REQUESTED_AT,
         answer_id=903,
         mode=InterviewMode.VIDEO,
+        persona=Persona.DEVIL,
         seq=3,
         question="응답 시간을 40% 줄인 과정은?",
         criteria="원인 분석 · 수치 근거",
@@ -161,7 +175,7 @@ def test_parses_evaluate_job() -> None:
         session_id=55,
         requested_at=REQUESTED_AT,
         mode=InterviewMode.CHAT,
-        cover_letter="조회 응답 시간을 40% 줄였습니다.",
+        cover_letter_items=(CoverLetterItem("지원 동기", "조회 응답 시간을 40% 줄였습니다."),),
         claims=(Claim("c1", "조회 응답 시간을 40% 줄였다", ClaimType.NUMBER, 4),),
         answers=(
             EvaluateAnswer(
@@ -266,7 +280,7 @@ def test_session_id_one_is_valid() -> None:
     [
         (plan, "companyName"),
         (plan, "jobTitle"),
-        (plan, "coverLetter"),
+        (plan, "coverLetterItems"),
         (score, "answerId"),
         (score, "mode"),
         (score, "seq"),
@@ -274,7 +288,7 @@ def test_session_id_one_is_valid() -> None:
         (score, "criteria"),
         (score, "content"),
         (evaluate, "mode"),
-        (evaluate, "coverLetter"),
+        (evaluate, "coverLetterItems"),
         (evaluate, "claims"),
         (evaluate, "answers"),
         (merge, "rawPrefix"),
@@ -290,12 +304,78 @@ def test_missing_required_field_is_invalid(factory: Any, key: str) -> None:
 @pytest.mark.parametrize("value", ["", "   ", " \t\r\n", "\u3000\u3000", "\u2028", 7, None])
 @pytest.mark.parametrize(
     ("factory", "key"),
-    [(plan, "coverLetter"), (score, "question"), (score, "criteria"), (score, "content")],
+    [(score, "question"), (score, "criteria"), (score, "content")],
 )
 def test_blank_or_non_string_text_is_invalid(factory: Any, key: str, value: Any) -> None:
     """BE @NotBlank(Java String.isBlank)가 거부하는 공백은 AI도 빈 값으로 처리한다."""
     with pytest.raises(InvalidJobError, match=key):
         parse_job(factory(**{key: value}))
+
+
+@pytest.mark.parametrize("value", ["", "   ", " \t\r\n", "\u3000\u3000", "\u2028", 7, None])
+@pytest.mark.parametrize("field", ["question", "answer"])
+@pytest.mark.parametrize("factory", [plan, evaluate])
+def test_blank_cover_letter_item_text_is_invalid(factory: Any, field: str, value: Any) -> None:
+    """문항 질문 · 답변도 BE @NotBlank와 같은 공백 기준으로 빈 값을 거부한다."""
+    item = {"question": "지원 동기", "answer": "저는…", field: value}
+    with pytest.raises(InvalidJobError, match=rf"coverLetterItems\[1\]\.{field}"):
+        parse_job(factory(coverLetterItems=[{"question": "문항", "answer": "답변"}, item]))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[], [{"question": "문항", "answer": "답변"}] * 6, "자소서", [["문항", "답변"]], None],
+)
+@pytest.mark.parametrize("factory", [plan, evaluate])
+def test_cover_letter_items_must_be_one_to_five_objects(factory: Any, value: Any) -> None:
+    """API 명세 4.1: 문항은 1~5개 객체다."""
+    with pytest.raises(InvalidJobError, match="coverLetterItems"):
+        parse_job(factory(coverLetterItems=value))
+
+
+def test_cover_letter_items_keep_order() -> None:
+    job = parse_job(
+        plan(
+            coverLetterItems=[
+                {"question": "지원 동기", "answer": "첫째"},
+                {"question": "협업 경험", "answer": "둘째"},
+            ]
+        )
+    )
+
+    assert isinstance(job, PlanJob)
+    assert job.cover_letter_items == (
+        CoverLetterItem("지원 동기", "첫째"),
+        CoverLetterItem("협업 경험", "둘째"),
+    )
+
+
+@pytest.mark.parametrize("factory", [plan, evaluate])
+def test_legacy_cover_letter_becomes_first_item(factory: Any) -> None:
+    """AI 명세 1.3: 이전 BE의 coverLetter(글 하나)는 질문 '자기소개서'인 1번 문항으로 읽는다."""
+    job = parse_job(factory(coverLetterItems=..., coverLetter="저는 조회 응답 시간을 줄였습니다."))
+
+    assert isinstance(job, (PlanJob, EvaluateJob))
+    assert job.cover_letter_items == (
+        CoverLetterItem("자기소개서", "저는 조회 응답 시간을 줄였습니다."),
+    )
+
+
+@pytest.mark.parametrize("legacy", ["  ", 7])
+@pytest.mark.parametrize("factory", [plan, evaluate])
+def test_blank_or_non_string_legacy_cover_letter_is_invalid(factory: Any, legacy: Any) -> None:
+    with pytest.raises(InvalidJobError, match="coverLetterItems"):
+        parse_job(factory(coverLetterItems=..., coverLetter=legacy))
+
+
+@pytest.mark.parametrize("factory", [plan, evaluate])
+def test_cover_letter_items_win_over_legacy_cover_letter(factory: Any) -> None:
+    job = parse_job(factory(coverLetter="이전 글"))
+
+    assert isinstance(job, (PlanJob, EvaluateJob))
+    assert job.cover_letter_items == (
+        CoverLetterItem("지원 동기", "조회 응답 시간을 40% 줄였습니다."),
+    )
 
 
 # OpenJDK 21에서 Character.isWhitespace가 참인 코드 포인트 전체(25자)다.
@@ -343,6 +423,60 @@ def test_text_blank_only_outside_java_whitespace_is_kept(value: str) -> None:
 def test_unknown_mode_is_invalid(mode: Any) -> None:
     with pytest.raises(InvalidJobError, match="mode"):
         parse_job(score(mode=mode))
+
+
+# 기준: AI 명세 1.3 persona(없으면 COFFEE_CHAT, 명세에 나열한 값이 아니면 형식이 틀린 작업)
+@pytest.mark.parametrize("factory", [plan, score, evaluate])
+@pytest.mark.parametrize("persona", ["DEVIL", "COFFEE_CHAT", "DUCK"])
+def test_reads_persona(factory: Any, persona: str) -> None:
+    job = parse_job(factory(persona=persona))
+
+    assert isinstance(job, PlanJob | ScoreAnswerJob | EvaluateJob)
+    assert job.persona is Persona(persona)
+
+
+@pytest.mark.parametrize("factory", [plan, score, evaluate])
+@pytest.mark.parametrize("persona", [..., None])
+def test_missing_persona_is_coffee_chat(factory: Any, persona: Any) -> None:
+    job = parse_job(factory(persona=persona))
+
+    assert isinstance(job, PlanJob | ScoreAnswerJob | EvaluateJob)
+    assert job.persona is Persona.COFFEE_CHAT
+
+
+@pytest.mark.parametrize("factory", [plan, score, evaluate])
+@pytest.mark.parametrize("persona", ["devil", "INTERVIEWER", "", 1, True])
+def test_unknown_persona_is_invalid(factory: Any, persona: Any) -> None:
+    message = factory(persona=persona)
+
+    with pytest.raises(InvalidJobError, match="persona"):
+        parse_job(message)
+
+
+# 기준: AI 명세 1.3·8장 companyCard(PLAN만, 카드가 없으면 필드 없음, 카드 내용은 해석하지 않음)
+def test_plan_keeps_company_card_as_received() -> None:
+    card = {"name": "한끗전자", "talent": [{"title": "도전"}], "future_field": 1}
+
+    job = parse_job(plan(companyCard=card))
+
+    assert isinstance(job, PlanJob)
+    assert job.company_card == card
+
+
+@pytest.mark.parametrize("card", [..., None])
+def test_plan_without_company_card_has_none(card: Any) -> None:
+    job = parse_job(plan(companyCard=card))
+
+    assert isinstance(job, PlanJob)
+    assert job.company_card is None
+
+
+@pytest.mark.parametrize("card", ["카드", [], 1, True])
+def test_company_card_that_is_not_object_is_invalid(card: Any) -> None:
+    message = plan(companyCard=card)
+
+    with pytest.raises(InvalidJobError, match="companyCard"):
+        parse_job(message)
 
 
 @pytest.mark.parametrize("seq", [0, 6, "3", True])
@@ -531,6 +665,82 @@ def test_evaluate_answer_speech_is_parsed() -> None:
     assert job.answers[0].speech == VoiceMetrics(trailing_off_ratio=12.5, pitch_range_st=6.2)
 
 
+TIMELINE = {
+    "trailingOffAtMs": [9120],
+    "impressions": {
+        "promptVersion": "impression-v1",
+        "modelVersion": "jev-1.14.0",
+        "items": [
+            {
+                "atMs": 1500,
+                "face": 0.98,
+                "stability": 62.5,
+                "confidence": 70.1,
+                "expression": 55,
+                "emotion": None,
+                "likeability": 66.0,
+                "trust": 71.2,
+            }
+        ],
+    },
+}
+
+
+def test_evaluate_answer_timeline_is_parsed() -> None:
+    """다시보기 타임라인 입력(AI 명세 4장)."""
+    job = parse_job(evaluate(answers=[answer(timeline=TIMELINE)]))
+
+    assert isinstance(job, EvaluateJob)
+    assert job.answers[0].timeline == TimelineInput(
+        trailing_off_at_ms=(9120,),
+        impressions=(
+            ImpressionSample(
+                at_ms=1500,
+                face=0.98,
+                scores={
+                    "stability": 62.5,
+                    "confidence": 70.1,
+                    "expression": 55.0,
+                    "emotion": None,
+                    "likeability": 66.0,
+                    "trust": 71.2,
+                },
+            ),
+        ),
+    )
+
+
+@pytest.mark.parametrize("timeline", [..., None])
+def test_answer_without_timeline_is_valid(timeline: Any) -> None:
+    job = parse_job(evaluate(answers=[answer(timeline=timeline)]))
+
+    assert isinstance(job, EvaluateJob)
+    assert job.answers[0].timeline is None
+
+
+@pytest.mark.parametrize(
+    "timeline",
+    [
+        "x",
+        {"trailingOffAtMs": [-1]},
+        {"trailingOffAtMs": [True]},
+        {"impressions": {"items": "x"}},
+        {"impressions": {"items": [{"atMs": "1", "face": 0.9}]}},
+        {"impressions": {"items": [{"atMs": 1, "face": None}]}},
+        {"impressions": {"items": [{"atMs": 1, "face": 0.9, "trust": "70"}]}},
+    ],
+)
+def test_broken_timeline_is_ignored_and_job_continues(
+    timeline: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """타임라인은 부가 결과라 형식이 틀려도 결과 생성을 실패시키지 않는다(AI 명세 4장)."""
+    job = parse_job(evaluate(answers=[answer(timeline=timeline)]))
+
+    assert isinstance(job, EvaluateJob)
+    assert job.answers[0].timeline is None
+    assert "timeline 형식이 틀려" in caplog.text
+
+
 def test_job_header_of_invalid_job_keeps_common_fields() -> None:
     """작업 내용이 틀려도 공통 필드를 읽을 수 있으면 실패 결과를 전송할 수 있다(AI 명세 1.3)."""
     raw = json.dumps(plan(companyName=...))
@@ -577,3 +787,40 @@ def test_evaluate_reads_earlier_summaries_of_the_day() -> None:
     assert isinstance(old, EvaluateJob) and old.earlier_summaries == ()
     with pytest.raises(InvalidJobError):
         parse_job(evaluate(earlierSummaries=[1]))
+
+
+def test_stt_gaps_are_parsed_for_scoring_and_evaluation() -> None:
+    """AI 명세 3·4장: 채점·결과 생성 작업이 끊긴 구간을 해석한다."""
+    gaps = [{"startMs": 1200, "endMs": 4800}]
+    scored = parse_job(score(sttGaps=gaps))
+    evaluated = parse_job(evaluate(mode="VIDEO", answers=[answer(sttGaps=gaps)]))
+    assert isinstance(scored, ScoreAnswerJob)
+    assert isinstance(evaluated, EvaluateJob)
+    assert scored.stt_gaps == (SttGap(1200, 4800),)
+    assert evaluated.answers[0].stt_gaps == (SttGap(1200, 4800),)
+
+
+def test_missing_stt_gaps_from_earlier_messages_is_empty() -> None:
+    scored = parse_job(score())
+    assert isinstance(scored, ScoreAnswerJob)
+    assert scored.stt_gaps == ()
+
+
+@pytest.mark.parametrize(
+    "gaps",
+    [
+        "1200~4800",
+        [{"startMs": 4800, "endMs": 1200}],
+        [{"startMs": -1, "endMs": 10}],
+        [{"startMs": True, "endMs": 10}],
+        [[1200, 4800]],
+    ],
+)
+def test_invalid_stt_gaps_are_ignored_without_failing_job(
+    gaps: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """형식이 틀린 sttGaps는 무시하고 채점을 실패시키지 않는다."""
+    scored = parse_job(score(sttGaps=gaps))
+    assert isinstance(scored, ScoreAnswerJob)
+    assert scored.stt_gaps == ()
+    assert "sttGaps 형식이 틀려" in caplog.text

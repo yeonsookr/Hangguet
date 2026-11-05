@@ -15,7 +15,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from app.common.answer import SpeechToken, VoiceMetrics, is_java_blank
+from app.common.answer import SpeechToken, SttGap, VoiceMetrics, is_java_blank
 from app.common.results import KST, ResultPublisher, ResultType
 from app.common.session import MAX_SEQ, MIN_SEQ
 from app.interview.realtime.transcript import MAX_ANSWER_TOKENS
@@ -29,6 +29,7 @@ class EndReason(StrEnum):
 
     AUTO_SUBMIT = "AUTO_SUBMIT"  # 마지막 발화 뒤 침묵으로 자동 제출
     MANUAL_SUBMIT = "MANUAL_SUBMIT"  # 지원자가 [답변 완료]를 누름
+    STT_FAILED = "STT_FAILED"  # STT에 다시 연결하지 못해 그때까지 인식된 글로 제출(AI 명세 6.5)
 
 
 class ProgressMessageError(ValueError):
@@ -73,23 +74,51 @@ def _token_json(tokens: tuple[SpeechToken, ...]) -> list[dict[str, Any]]:
     return result
 
 
+def _trailing_json(times: tuple[int, ...]) -> list[int]:
+    # 흐린 문장은 문장 수를 넘을 수 없어 토큰 수 상한을 함께 쓴다(AI 명세 6.2)
+    if len(times) > MAX_ANSWER_TOKENS:
+        raise ProgressMessageError(f"trailingOffAtMs는 {MAX_ANSWER_TOKENS:,}개 이하여야 한다")
+    if any(ms < 0 for ms in times):
+        raise ProgressMessageError("trailingOffAtMs는 0 이상이어야 한다")
+    return sorted(times)
+
+
 def _timestamp(value: datetime, name: str) -> str:
     if value.utcoffset() is None:
         raise ProgressMessageError(f"{name}은 시간대가 있는 시각이어야 한다")
-    # 다시보기에서 녹화 시작 시각과의 차이로 위치를 구하므로 밀리초까지 기록한다(AI 명세 6.2)
+    # 다시보기에서 영상 0초(recordingStartedAt)와의 차이로 위치를 구하므로
+    # 밀리초까지 기록한다(AI 명세 6.2)
     return value.astimezone(KST).isoformat(timespec="milliseconds")
 
 
-def question_started(session_id: int, seq: int, started_at: datetime) -> ProgressMessage:
-    """질문 음성을 시작한 시각을 전달한다.
+def question_started(
+    session_id: int,
+    seq: int,
+    started_at: datetime,
+    content: str,
+    criteria: str,
+    *,
+    prompt_version: str | None = None,
+    model_version: str | None = None,
+) -> ProgressMessage:
+    """질문 음성을 시작한 시각과 실제로 출제한 질문을 전달한다.
 
-    BE는 이 시각을 질문 행의 생성 시각으로 저장한다.
+    BE는 이 시각을 질문 행의 생성 시각으로, content·criteria를 질문 글·채점 기준으로 저장한다.
+    2·4·5번은 꼬리질문이거나 예비 질문이라 플랜과 다를 수 있기 때문이다(AI 명세 6.2).
+    prompt_version·model_version은 꼬리질문이면 생성 버전이고, 미리 만든 질문이면 None이다.
     """
     _check_target(session_id, seq)
     return ProgressMessage(
         ResultType.QUESTION_STARTED,
         session_id,
-        {"seq": seq, "startedAt": _timestamp(started_at, "startedAt")},
+        {
+            "seq": seq,
+            "startedAt": _timestamp(started_at, "startedAt"),
+            "content": content,
+            "criteria": criteria,
+            "promptVersion": prompt_version,
+            "modelVersion": model_version,
+        },
     )
 
 
@@ -101,6 +130,10 @@ def answer_completed(
     tokens: tuple[SpeechToken, ...] | None,
     speech: VoiceMetrics | None,
     end_reason: EndReason,
+    *,
+    trailing_off_at_ms: tuple[int, ...] | None = None,
+    impressions: Mapping[str, Any] | None = None,
+    stt_gaps: tuple[SttGap, ...] = (),
 ) -> ProgressMessage:
     """화상 답변의 전사 결과와 실시간 음성 지표를 전달한다.
 
@@ -109,6 +142,8 @@ def answer_completed(
     길이를 넘는 답변을 잘라 전달하지 않는 이유는 채점 대상 글이 변경되기 때문이다.
     tokens가 None이면 null로 전달하고, 이 경우 BE에서 말하기 지표만 비게 된다.
     speech가 None이면 두 지표를 모두 null로 전달한다.
+    다시보기 타임라인용 trailing_off_at_ms·impressions는 speech에 함께 담고, 없으면 null이다.
+    STT가 끊겨 인식하지 못한 구간은 sttGaps로 담고, 끊긴 적이 없으면 null이다(AI 명세 6.2).
     """
     _check_target(session_id, seq)
     # BE가 answer.completed 답변 글을 String.isBlank로 검사하므로(AiResultService),
@@ -125,7 +160,14 @@ def answer_completed(
             "answerStartedAt": _timestamp(answer_started_at, "answerStartedAt"),
             "content": content,
             "tokens": None if tokens is None else _token_json(tokens),
-            "speech": (speech or VoiceMetrics(None, None)).to_json(),
+            "speech": {
+                **(speech or VoiceMetrics(None, None)).to_json(),
+                "trailingOffAtMs": None
+                if trailing_off_at_ms is None
+                else _trailing_json(trailing_off_at_ms),
+                "impressions": impressions,
+            },
+            "sttGaps": [gap.to_json() for gap in stt_gaps] if stt_gaps else None,
             "endReason": EndReason(end_reason).value,
         },
     )

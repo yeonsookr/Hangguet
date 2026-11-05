@@ -12,6 +12,7 @@ import com.ssafy.a301.interview.dto.InterviewDtos.QuestionResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.RoomResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionCalendarResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionCreateRequest;
+import com.ssafy.a301.interview.dto.InterviewDtos.SessionEndRequest;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionListResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionResponse;
 import com.ssafy.a301.interview.service.AnswerService;
@@ -85,7 +86,9 @@ public class InterviewSessionController {
 
     @Operation(
             summary = "5.8 면접 끝내기",
-            description = "면접을 끝낸다. 답변이 1개 이상이면 결과 분석을 시작하고(202), 없으면 결과 없이 끝난다(200).")
+            description =
+                    "면접을 끝낸다. 답변이 1개 이상이면 결과 분석을 시작하고(202), 없으면 결과 없이 끝난다(200). 본문은 선택이며,"
+                            + " 화상 면접이면 브라우저가 잰 시선 비율을 함께 보낸다.")
     @ApiResponse(
             responseCode = "202",
             description = "답변 ≥1. status ANALYZING",
@@ -94,6 +97,7 @@ public class InterviewSessionController {
             responseCode = "200",
             description = "답변 0. status ABORTED",
             content = @Content(schema = @Schema(implementation = SessionResponse.class)))
+    @ApiResponse(responseCode = "400", description = "VALIDATION_FAILED: gazeRatio가 0~100이 아님")
     @ApiResponse(responseCode = "404", description = "SESSION_NOT_FOUND")
     @ApiResponse(
             responseCode = "409",
@@ -102,8 +106,10 @@ public class InterviewSessionController {
     @PostMapping("/{sessionId}/end")
     public ResponseEntity<SessionResponse> end(
             @CurrentUserId long userId,
-            @Parameter(description = "면접 id", example = "55") @PathVariable long sessionId) {
-        SessionResponse ended = sessions.end(userId, sessionId);
+            @Parameter(description = "면접 id", example = "55") @PathVariable long sessionId,
+            @Valid @RequestBody(required = false) SessionEndRequest request) {
+        SessionResponse ended =
+                sessions.end(userId, sessionId, request == null ? null : request.gazeRatio());
         return ResponseEntity.status(
                         ended.status() == SessionStatus.ANALYZING
                                 ? HttpStatus.ACCEPTED
@@ -163,7 +169,7 @@ public class InterviewSessionController {
 
     @Operation(summary = "5.1 면접 만들기", description = "면접을 만들고 질문 준비를 시작한다. 준비가 끝났는지는 5.2로 확인한다.")
     @ApiResponse(responseCode = "201", description = "생성(status READY, planStatus GENERATING)")
-    @ApiResponse(responseCode = "404", description = "APPLICATION_NOT_FOUND: 없거나 남의 지원서")
+    @ApiResponse(responseCode = "404", description = "APPLICATION_NOT_FOUND: 없거나 남의 지원서 · 지운 지원서")
     @ApiResponse(responseCode = "409", description = "IDEMPOTENCY_KEY_REUSED: 같은 키로 다른 요청")
     @Idempotent
     @PostMapping
@@ -199,7 +205,9 @@ public class InterviewSessionController {
 
     @Operation(
             summary = "5.4 면접 시작",
-            description = "면접을 시작하고 면접방을 연다. 에이전트를 배정하고 화상이면 녹화를 시작한다. 질문은 에이전트가 면접방에서 낸다.")
+            description =
+                    "면접을 시작하고 면접방을 연다. 에이전트를 배정하고 화상이면 녹화를 시작한다. 질문은 에이전트가 면접방에서 낸다."
+                            + " 에이전트가 배정을 거절해 START_FAILED가 되면 같은 질문으로 다시 시작한다.")
     @ApiResponse(
             responseCode = "200",
             description = "시작(status IN_PROGRESS, room = 입장 정보, currentQuestion = null)")
@@ -207,11 +215,9 @@ public class InterviewSessionController {
     @ApiResponse(
             responseCode = "409",
             description =
-                    "PLAN_NOT_READY: 플랜 생성 중이거나 실패 · INVALID_SESSION_STATE: READY가 아님 ·"
-                            + " IDEMPOTENCY_KEY_REUSED")
-    @ApiResponse(
-            responseCode = "503",
-            description = "ROOM_UNAVAILABLE: 면접방을 열지 못함(READY 그대로, 다시 시도)")
+                    "PLAN_NOT_READY: 플랜 생성 중이거나 실패 · INVALID_SESSION_STATE: READY·START_FAILED가 아님"
+                            + " · IDEMPOTENCY_KEY_REUSED")
+    @ApiResponse(responseCode = "503", description = "ROOM_UNAVAILABLE: 면접방을 열지 못함(상태 그대로, 다시 시도)")
     @Idempotent
     @PostMapping("/{sessionId}/start")
     public SessionResponse start(

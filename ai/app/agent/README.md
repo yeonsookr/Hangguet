@@ -1,6 +1,6 @@
-# LiveKit STT 에이전트
+# 면접 에이전트
 
-LiveKit에 등록하고 배정받은 방에서 지원자 마이크를 Soniox에 실시간 전송한다. 확정 텍스트와 토큰별 시각을 에이전트 메모리에 수집한다. 배정 정보의 첫 질문을 ElevenLabs 음성으로 말한다. 다음 질문 진행·Jev·답변 저장·녹화 연결은 포함하지 않는다.
+LiveKit에 등록하고 배정받은 면접방에서 질문 5개를 진행한다. 질문을 ElevenLabs 음성으로 출제하고, 지원자 답변을 Soniox로 인식해 답변 종료를 판단한 뒤 `answer.completed`로 BE에 전송한다. 답변 중에는 Jev로 리액션과 인상을 판단하고, 1·3번 답변 뒤에는 꼬리질문을 생성한다. 녹화 시작과 합치기는 포함하지 않는다. 질문 진행·답변 종료·리액션·실패 처리의 세부 규칙은 AI 명세 6장을 따른다.
 
 ## 실행
 
@@ -12,10 +12,15 @@ LiveKit에 등록하고 배정받은 방에서 지원자 마이크를 Soniox에 
 | `LIVEKIT_API_KEY` | 해당 서버 API 키 |
 | `LIVEKIT_API_SECRET` | 해당 서버 API 시크릿 |
 | `LIVEKIT_AGENT_NAME` | 선택. 기본 `a301-interviewer` |
+| `AGENT_IDLE_PROCESSES` | 선택. 미리 실행해 두는 프로세스 수(0 이상의 정수). 없으면 라이브러리 기본값(운영 모드는 CPU 수, `dev`는 0) |
 | `SONIOX_API_KEY` | Soniox API 키. 없으면 에이전트 실행 실패 |
 | `SONIOX_STT_MODEL` | 선택. 기본 `stt-rt-v5` |
 | `ELEVENLABS_API_KEY` | 질문 음성 합성 키. 없으면 질문 음성 없이 `question`에 `failed`를 보낸다 |
-| `REDIS_HOST`·`REDIS_PORT` | `question.started`를 보낼 결과 큐(BE와 같은 Redis). 기본 `localhost:6379` |
+| `JEV_API_KEY` | 리액션·인상 판단(Jev) 키. 없으면 리액션·인상 판단 없이 진행한다 |
+| `REDIS_HOST`·`REDIS_PORT` | `question.started`·`answer.completed`를 전송할 결과 큐(BE와 같은 Redis). 기본 `localhost:6379` |
+| `REDIS_PASSWORD` | 선택. Redis `requirepass` 비밀번호. 없으면 비밀번호 없이 연결한다 |
+| `LLM_CHAT_URL`·`LLM_MODEL` | 꼬리질문을 생성할 GMS 주소와 모델 ID(분석 작업자와 같은 값). 하나라도 없거나 등록되지 않은 모델이면 꼬리질문을 생성하지 않고 예비 질문으로 진행한다 |
+| `LLM_API_KEY` | GMS 키. 없으면 꼬리질문을 생성하지 않고 예비 질문으로 진행한다 |
 
 ```bash
 uv sync --locked
@@ -23,6 +28,8 @@ uv run python -m app.agent.main dev
 ```
 
 배포 시에는 같은 명령의 `dev`를 `start`로 바꾼다. FastAPI와 별도 프로세스로 실행한다.
+
+미리 실행해 두는 프로세스 수를 0으로 두면 빈 서버에서 동시에 시작한 두 번째 면접의 배정을 거절한다(이유는 `main.py` 주석).
 
 등록만 하면 방에 자동 입장하지 않는다. LiveKit의 명시적 배정 기능으로 위 에이전트 이름과 방 이름을 지정해야 한다. 배정 후 `LiveKit 방 참가 완료` 로그를 확인한다. 방을 닫으면 연결이 정리된다.
 
@@ -36,35 +43,41 @@ Cloud 전용 호스팅·추론 기능을 사용하지 않으며, 자체 서버�
 
 ## STT 동작
 
-- 첫 일반 참가자(SIP 포함)를 지원자로 선택하고, 그 참가자의 마이크만 구독한다. 테스트 방에는 지원자 한 명으로 접속한다.
-- LiveKit에서 16kHz·모노 PCM을 받아 Soniox WebSocket에 직접 보낸다. 기본 STT 플러그인이 합치는 토큰별 시각을 보존하기 위해 직접 연결한다.
-- 확정 토큰은 `SonioxSTT.transcript`(`app/interview/realtime/transcript.py`의 `Transcript`)에 보관한다. 시각이 없는 토큰도 글을 보존한다. 중간 결과는 교체하고 `<end>`·`<fin>`은 저장하지 않는다.
-- 인식 결과는 LiveKit 텍스트 스트림 `interview.stt`로 선택된 지원자에게만 보낸다. JSON은 `{streamId, revision, confirmedText, interimText, state}`이고 `state`는 `listening` 또는 `failed`다. `streamId`는 해당 캡처 동안 유지되고 `revision`은 증가한다. 화면은 전체 텍스트를 교체하며 토큰별 시각은 에이전트에 남긴다.
+- 면접에서는 참가자 이름 `candidate`(AI 명세 6.1)의 마이크만 구독하고(화상만), 채팅 면접은 마이크를 구독하지 않는다. 배정 없이 `connect --room`으로 연결한 시험 방에서는 첫 일반 참가자(SIP 포함)를 지원자로 선택한다.
+- LiveKit에서 16kHz·모노 PCM을 받아 Soniox WebSocket에 직접 전송한다(직접 연결하는 이유는 AI 명세 6장).
+- 확정 토큰은 `SonioxSTT.transcript`(`app/interview/realtime/transcript.py`의 `Transcript`)에 보관한다. 시각이 없는 토큰도 글을 보존한다.
+- 인식 결과는 AI 명세 6.3의 `interview.stt` 형식으로 지원자에게만 전송한다.
 - 전송 대기 결과는 최신 하나로 합쳐 느린 수신자가 Soniox 수신을 막지 않게 한다. 종료할 때 마지막 결과 전송을 제한 시간 동안 기다리고 전송 태스크를 정리한다.
-- 시각은 Soniox에 보낸 음성 스트림 기준이다. 질문별 분리와 `answerStartedAt` 기준 시각 변환은 아직 연결하지 않았다. 결과는 방 종료 후 저장하지 않는다.
-- 지원자가 나가면 현재 음성 전송을 끝내고 마지막 확정 응답을 기다린 뒤 캡처를 정리한다. 에이전트는 방에 남아 재입장을 기다리므로 새로고침 후에도 STT를 다시 시작할 수 있다. 새 캡처에는 새로운 `streamId`를 사용한다. 방 종료·작업 종료 시에는 대기도 정리한다. STT 공급자 오류 시 해당 작업은 실패하며 자동 재연결은 아직 구현하지 않았다.
+- 답변마다 Soniox 연결을 새로 연다. Soniox 시각은 연결마다 0부터 시작하므로 토큰 시각이 `answerStartedAt`(AI 명세 6.2) 기준이 된다.
+- 지원자 퇴장·재입장과 STT 오류의 처리 규칙은 AI 명세 6.5에 있다. 시험 방에서는 마지막 확정 응답을 기다린 뒤 캡처를 정리하고 새 `streamId`로 다시 시작한다. 방 종료·작업 종료 시에는 대기도 정리한다.
+- Soniox 연결이 실패하거나 끊기거나, 음성을 전송했는데 5초 동안 응답이 없으면 다시 연결한다(최대 3회, AI 명세 6.5). 다시 연결하는 동안의 음성은 전송하지 않고, 인식하지 못한 구간은 `answer.completed`의 `sttGaps`로 전달한다. 다시 연결하지 못하면 그때까지 인식된 글을 `STT_FAILED`로 제출하고(글이 없으면 전송하지 않음) 다음 질문으로 진행한다.
+- `Soniox STT 다시 연결 n/3: 이유, 마지막 응답 뒤 n초`·`Soniox STT 다시 연결 완료` 로그로 재연결을, `답변 음성 인식 실패` 로그의 호출 경로로 실패 원인을 확인한다.
+- 재연결 로그의 `reason` 필드는 끊긴 원인이다: `connect_failed`(연결 실패), `no_response`(음성을 전송했는데 응답 없음), `soniox_error`(Soniox 오류 응답, `detail`에 오류 코드), `closed`(종료 응답 없이 연결이 닫힘), `receive_failed`·`send_failed`·`keepalive_failed`(수신·전송·연결 유지 오류), `finished_early`(음성을 다 전송하기 전에 종료 응답).
+- 답변이 끝나면 `Soniox STT 답변 종료: 결과` 로그를 한 줄 남긴다. `result`는 `completed`·`reconnect_failed`·`audio_failed`(지원자 음성 읽기 실패)·`failed`·`cancelled`이고, `audio_ms`(읽은 음성)·`sent_ms`(전송한 음성)·`responses`(수신한 응답 수)·`final_tokens`·`first_audio_ms`·`first_response_ms`·`reconnects`·`gap_ms`·`failures`(끊긴 원인 순서)를 함께 남긴다. 인식 결과가 비었으면 `audio_ms`가 0인지(음성 미도착), `responses`가 0인지(Soniox 무응답), `final_tokens`가 0인지(빈 응답)로 원인을 구분한다.
 - `Soniox STT 연결 완료`·`STT 확정 토큰 수신` 로그로 연결·결과 수신을 구분한다. 답변 원문과 키는 로그에 남기지 않는다. 실제 인식 확인은 테스트 음성을 입력하고 수집된 `text`·`transcript`를 검사해야 한다.
 
 ## 질문 음성(TTS)
 
-- 에이전트는 참가자 이름 `interviewer`로 들어온다(AI 명세 6.1). 화상 녹화 파일 이름이 이 이름으로 시작한다.
-- BE 배정 정보(`ctx.job.metadata`)의 `currentSeq` 질문을 방에 들어오자마자 `POST /v1/text-to-speech/{voice_id}/with-timestamps`(`output_format=pcm_24000`)로 미리 합성한다. 배정 정보가 없으면(`connect --room` 테스트) 질문하지 않는다. 배정 정보가 있는데 형식이 틀리면(질문 5개·채점 기준·512KiB 등, AI 명세 6.1) 방에 들어가지 않고 배정을 거절한다.
-- 지원자가 들어오면 ① 결과 큐에 `question.started`(`seq`, `startedAt` 밀리초) ② 지원자에게 `interview.question` RPC `started`(글자별 시각 `alignment.chars`) ③ 마이크 트랙(`interviewer-voice`)으로 음성 송출 ④ `ended` 순으로 보낸다. 합성·송출에 실패하면 `failed`를 보낸다.
-- 화면이 RPC를 받지 못해도(처리 함수 없음·3초 응답 없음) 음성은 계속 낸다. 결과 큐 전송이 1·2·4초 재시도 후에도 실패하면 오류 로그만 남긴다.
-- 지금은 질문 하나만 말한다. 다음 질문 진행과 새로고침 후 다시 말하기는 아직 없다.
+- 에이전트 참가자 이름은 AI 명세 6.1의 `interviewer`다.
+- BE 배정 정보(`ctx.job.metadata`)의 `currentSeq` 질문과 다음 질문을, 앞 질문의 합성이 끝난 뒤 하나씩 `POST /v1/text-to-speech/{voice_id}/with-timestamps`(`output_format=pcm_24000`)로 미리 합성한다. 배정 정보가 없으면(`connect --room` 테스트) 질문하지 않는다. 배정 정보 형식이 틀리면 방에 들어가지 않고 배정을 거절하며, BE가 면접을 시작 실패로 처리하도록 `assignment.rejected`(`INVALID_ASSIGNMENT`)를 전송한다(AI 명세 6.5).
+- 질문 시작(`question.started`)과 화면 메시지(`interview.question`)는 AI 명세 6.2·6.3대로 전송한다. `question.started`는 음성 송출을 시작하는 시점(음성이 없으면 `failed`를 전송하기 직전)에 질문마다 한 번 별도 작업으로 전송하고, 음성은 마이크 트랙(`interviewer-voice`)으로 송출한다.
+- 오리 면접관은 답변을 전달하고 효과음 길이(1초)만큼 기다린 뒤 칭찬 한 문장을 같은 트랙으로 송출하고 다음 질문으로 진행한다(AI 명세 6.2). 칭찬 음성은 `duck_praise/`에 미리 합성해 둔 PCM(오리 면접관 음성 id, `eleven_multilingual_v2`, `pcm_24000`)이며, 문장(`app/interview/realtime/praise.py`)을 변경하면 같은 설정으로 다시 합성해 교체한다. 선택한 칭찬은 `칭찬 praise=` 로그로 확인한다.
+- 질문 시작(`question.started`) 전송이 재시도 후에도 실패해도 질문은 그대로 진행하고, 전송에 성공하거나 면접이 끝날 때까지 4초 간격으로 다시 전송한다. 화상 답변은 그 질문의 `question.started`를 전송한 뒤에만 `answer.completed`로 전달하고, 전송하지 못했으면 `submitFailed`를 알린다(AI 명세 6.5).
 
-## 면접 화면 연결·검증
+## 꼬리질문
 
-화상 면접 화면에서 기존 `useInterviewMedia`의 마이크 트랙을 `useInterviewRoom`이 LiveKit에 송출한다. 입장 정보는 서버 액션이 BE 5.14 `POST /interview-sessions/{sessionId}/room-token`으로 받는다. 브라우저 장치 권한은 기존 것을 사용하며, Soniox 키는 브라우저에 전달하지 않는다.
+- 출제 순서·입력·생성 지침·예비 질문·버전 규칙은 AI 명세 2.2를 따른다. 면접관별 지침은 질문 생성과 같은 `app/interview/interviewer.py`를, 생성 요청과 출력 검증은 `app/interview/realtime/followup.py`를 사용한다.
+- 생성은 답변 전달을 막지 않는다. 다음 질문 음성 준비가 생성 결과를 기다리므로 답변 전달과 오리 면접관의 효과음 1초 대기·칭찬은 생성 시간과 겹쳐 계산된다. 생성한 질문은 앞 질문의 음성 합성이 끝난 뒤 합성한다(ElevenLabs 동시 요청을 하나로 유지).
+- 대기 상한은 `FOLLOWUP_TIMEOUT`에 두고, GMS 요청도 재시도 없이 같은 시간 제한으로 전송한다.
+- `currentSeq`로 이어 시작해 직전 답변이 없으면 예비 질문을 출제한다.
+- 요청에 답변이 담기므로 질문 글과 답변은 로그에 남기지 않는다. `꼬리질문 생성 완료 ms=…`와 실패 경고 로그로 소요 시간과 대체 여부를 확인한다.
 
-에이전트는 Soniox 결과를 `interview.stt`로 보내고, 화면의 `AnswerCaption`이 확정 글·미확정 글을 표시한다. 일시적인 LiveKit 끊김은 SDK가 재접속하고, 완전히 끊긴 경우 [다시 연결]로 입장 정보를 새로 받는다. Soniox 오류 안내는 이 재접속과 별개다.
+## 면접 화면 연결
 
-- 확인 완료: 실제 LiveKit에서 테스트 마이크의 PCM 수신, 에이전트의 텍스트 반환·화면 표시, 새로고침 후 새 캡처, 모바일 표시. 이때 Soniox 응답은 모의 처리했다.
-- 확인 필요: 실제 Soniox 키를 사용한 한국어 인식·원본 토큰 시각·공급자 오류 처리. 컨테이너 `healthy`나 위 RTC 테스트 통과만으로 실제 인식 성공을 판단하지 않는다.
-- 답변 완료 버튼·자동 제출·질문별 저장·다음 질문 진행은 아직 연결하지 않았다.
+화면의 면접방 연결과 재접속은 AI 명세 6.3·6.5를 따른다.
 
 ## 개발 서버 배포
 
 `deploy/dev/compose.yml`의 `a301-dev-ai-agent`가 위 프로그램을 `start`로 실행한다. 기존 `a301-dev-ai`의 FastAPI는 별도로 실행한다.
 
-GitLab의 `ai-agent-deploy` 잡이 배포한다. `LIVEKIT_API_KEY`·`LIVEKIT_API_SECRET`·`SONIOX_API_KEY`·`ELEVENLABS_API_KEY`(선택)는 `dev/ai-agent`에서도 읽을 수 있는 변수 범위(예: `dev/*`)로 설정해야 한다. 호스트 포트는 열지 않으며, 컨테이너 내부 `http://127.0.0.1:8081/`의 `OK` 응답을 Docker 상태 검사로 확인한다. 파이프라인은 컨테이너가 `healthy`가 될 때까지 기다린다. 실제 방 참가·Soniox 연결·인식 결과 수신은 별도로 확인한다.
+GitLab의 `ai-agent-deploy` 잡이 배포한다. `LIVEKIT_API_KEY`·`LIVEKIT_API_SECRET`·`SONIOX_API_KEY`·`ELEVENLABS_API_KEY`(선택)·`JEV_API_KEY`(선택, 없으면 리액션·인상 판단 없이 진행)·`LLM_API_KEY`(선택, 없으면 꼬리질문 없이 진행)는 `dev/ai-agent`에서도 읽을 수 있는 변수 범위(예: `dev/*`)로 설정해야 한다. 호스트 포트는 열지 않으며, 컨테이너 내부 `http://127.0.0.1:8081/`의 `OK` 응답을 Docker 상태 검사로 확인한다. 파이프라인은 컨테이너가 `healthy`가 될 때까지 기다린다. 실제 방 참가·Soniox 연결·인식 결과 수신은 별도로 확인한다.

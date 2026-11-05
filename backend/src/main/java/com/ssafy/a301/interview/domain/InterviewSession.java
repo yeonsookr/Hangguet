@@ -3,6 +3,7 @@ package com.ssafy.a301.interview.domain;
 import com.ssafy.a301.application.domain.Application;
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
+import com.ssafy.a301.company.domain.CompanyCard;
 import com.ssafy.a301.user.domain.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -40,6 +41,11 @@ public class InterviewSession {
     @JoinColumn(name = "application_id", nullable = false)
     private Application application;
 
+    // 면접을 만들 때 지원서 회사명으로 찾은 회사 카드. 못 찾았으면 null. 면접 안에서는 바꾸지 않는다(docs/ERD-회사카드.md)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "company_card_id")
+    private CompanyCard companyCard;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private Persona persona;
@@ -60,6 +66,10 @@ public class InterviewSession {
     @Column(length = 255)
     private String summary;
 
+    // 그룹 면접 참가자의 면접이면 그룹 id, 개인 면접은 null(docs/그룹면접-설계.md 4.3)
+    @Column(name = "group_id")
+    private Long groupId;
+
     @Column(name = "started_at")
     private OffsetDateTime startedAt;
 
@@ -72,18 +82,54 @@ public class InterviewSession {
 
     public InterviewSession(
             User user, Application application, Persona persona, InterviewMode mode) {
+        this(user, application, null, persona, mode);
+    }
+
+    public InterviewSession(
+            User user,
+            Application application,
+            CompanyCard companyCard,
+            Persona persona,
+            InterviewMode mode) {
         this.user = user;
         this.application = application;
+        this.companyCard = companyCard;
         this.persona = persona;
         this.mode = mode;
         this.status = SessionStatus.READY;
     }
 
-    // 5.4. 면접 플랜 준비 여부(Redis)는 서비스가 먼저 확인한다
+    // 그룹 면접 참가자의 면접(API 명세 10.1 · 10.3). 면접 방식 · 면접관은 그룹 값이다
+    public static InterviewSession ofGroup(
+            User user,
+            Application application,
+            CompanyCard companyCard,
+            Persona persona,
+            InterviewMode mode,
+            long groupId) {
+        InterviewSession session =
+                new InterviewSession(user, application, companyCard, persona, mode);
+        session.groupId = groupId;
+        return session;
+    }
+
+    // 5.4. 면접 플랜 준비 여부(Redis)는 서비스가 먼저 확인한다. 배정 거절(START_FAILED) 뒤에도 같은 플랜으로 다시 시작한다
     public void start(OffsetDateTime now) {
-        requireStatus(SessionStatus.READY);
+        if (!canStart()) {
+            throw new ApiException(ErrorCode.INVALID_SESSION_STATE);
+        }
         this.status = SessionStatus.IN_PROGRESS;
         this.startedAt = now;
+    }
+
+    public boolean canStart() {
+        return status == SessionStatus.READY || status == SessionStatus.START_FAILED;
+    }
+
+    // 에이전트가 배정을 거절함(AI 명세 1.4). 질문을 내기 전인지는 결과 처리가 확인한다
+    public void failStart() {
+        requireStatus(SessionStatus.IN_PROGRESS);
+        this.status = SessionStatus.START_FAILED;
     }
 
     // 5.8. 답변이 있으면 결과 생성(ANALYZING), 없으면 결과 없이 종료(ABORTED). 연습으로 인정되면 true
@@ -112,6 +158,10 @@ public class InterviewSession {
     public void retryAnalysis() {
         requireStatus(SessionStatus.FAILED);
         this.status = SessionStatus.ANALYZING;
+    }
+
+    public boolean isGroup() {
+        return groupId != null;
     }
 
     public boolean isVideo() {

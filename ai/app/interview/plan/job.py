@@ -56,7 +56,7 @@ log = logging.getLogger(__name__)
 
 # claims.py·questions.py의 프롬프트를 변경하면 이 버전을 올리고 versions.py에 등록한다.
 # 등록되지 않았으면 작업을 처리하기 전에 import 단계에서 실패한다
-PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-v1")
+PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-v5")
 # BE 최대 대기 시간(BE 설계 5.1, application.yml ai-job.plan-timeout, AI 명세 5장)과 같은 값이다.
 # BE가 작업을 요청한 시각(requestedAt)부터 계산해 큐에서 대기한 시간까지 포함한다(AI 명세 5장)
 PLAN_TIMEOUT_SECONDS = 180.0
@@ -146,7 +146,7 @@ class PlanJobHandler:
 
 
 def gms_plan_chat(client: Callable[[], GmsClient]) -> Chat:
-    """주장 추출·질문 생성은 판정 확률을 사용하지 않으므로 확률을 요청하지 않는다.
+    """주장 추출·질문 생성이 사용하는 GMS 호출 함수를 반환한다.
 
     client는 GMS 클라이언트를 반환하는 함수다.
     채점·결과 생성 작업과 같은 클라이언트를 공유하도록

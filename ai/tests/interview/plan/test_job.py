@@ -32,9 +32,17 @@ CLAIMS = {
         {"text": "캐시 계층을 설계했다", "type": "EXPERIENCE", "sentenceNo": 5},
     ]
 }
-QUESTIONS = {"questions": [question(seq, "c2" if seq % 2 == 0 else "c1") for seq in range(1, 6)]}
+# 개발자 면접관 기준이 드러난 주장(AI 명세 2장)
+TARGETS = [
+    {"claimId": "c1", "criterion": "실행·성과", "evidence": "40% 줄였다"},
+    {"claimId": "c2", "criterion": "전문성·성장", "evidence": "캐시 계층을 설계했다"},
+]
+QUESTIONS = {
+    "targetClaims": TARGETS,
+    "questions": [question(seq, "c2" if seq % 2 == 0 else "c1") for seq in range(1, 6)],
+}
 BROKEN_CLAIMS: dict[str, Any] = {"claims": []}
-FOUR_QUESTIONS = {"questions": [question(seq) for seq in range(1, 5)]}
+FOUR_QUESTIONS = {"targetClaims": TARGETS, "questions": [question(seq) for seq in range(1, 5)]}
 
 
 def make(
@@ -58,7 +66,7 @@ def common(result_type: str) -> dict[str, Any]:
         "type": result_type,
         "sessionId": 55,
         "jobId": JOB_ID,
-        "occurredAt": "2026-10-22T14:03:12+09:00",
+        "occurredAt": "2026-10-22T14:03:12.000+09:00",
     }
 
 
@@ -89,7 +97,7 @@ def test_publishes_progress_then_completed_plan() -> None:
                 }
                 for seq in range(1, 6)
             ],
-            "promptVersion": "plan-v1",
+            "promptVersion": "plan-v5",
             "modelVersion": "gms-served",
         },
     ]
@@ -290,7 +298,7 @@ def test_registered_as_plan_handler() -> None:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v1"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v5"
 
 
 def test_plan_chat_checks_gms_settings_on_call() -> None:
@@ -301,13 +309,13 @@ def test_plan_chat_checks_gms_settings_on_call() -> None:
         chat([{"role": "user", "content": "질문"}])
 
 
-def test_plan_chat_requests_without_logprobs() -> None:
+def test_plan_chat_passes_messages_without_options() -> None:
     calls: list[tuple[list[Mapping[str, str]], dict[str, Any]]] = []
 
     class FakeClient:
         def chat_json(self, messages: Sequence[Mapping[str, str]], **options: Any) -> GmsResult:
             calls.append((list(messages), options))
-            return GmsResult(content={}, token_logprobs=None, model="gms-served")
+            return GmsResult(content={}, model="gms-served")
 
     chat = gms_plan_chat(lambda: cast(GmsClient, FakeClient()))
 

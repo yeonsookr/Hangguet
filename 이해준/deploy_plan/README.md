@@ -41,6 +41,8 @@
 | MVP에 넣는 것 | 면접방(LiveKit) · TURN · 서버 녹화(LiveKit Egress) · 다시보기 · 모니터링 **[결정]** | TURN: 시연 장소(강의실) 네트워크에서도 면접방이 열려야 한다. 녹화 · 다시보기: 화면 설계(S07-1)의 핵심 기능이다. 모니터링: 문제가 생겼을 때 원인을 알아야 서버 분리 · 확장을 판단할 수 있다 |
 | MVP 범위 밖 | SQS · 공시 적재 worker, 공시 파이프라인(Airflow · Spark · MinIO, 로컬 PC에서 고도화 때), LLM 꼬리질문(질문은 면접 전에 만든 5개로 고정) **[결정]** | 공시 파이프라인은 고도화 기능이다. 꼬리질문을 빼면 면접 중 LLM 호출이 없어져 응답 지연과 실패 지점이 줄어든다 |
 
+> 11/03 확인: 운영 서버의 인스턴스 정보(IMDS)로는 Lightsail이 아니라 **SSAFY 계정의 EC2 `t3.xlarge`**다(계정 번호가 우리 계정과 다르다). 이 문서는 팀에서 불러 온 이름대로 "Lightsail"로 적는다. 기준치(vCPU당 40%)는 같지만 T3 EC2는 크레딧 모드가 unlimited일 수 있어, 3.1 「CPU 버스트」의 "40%로 묶인다"는 SSAFY에 확인이 필요하다([에이전트 오토스케일링 계획](../agent_autoscale_plan/README.md) 11장)
+
 pem과 IP만 받으므로 우리가 쓸 수 **없는** 것: IAM 역할, SSM, 스냅샷, 플랜(크기) 변경. 방화벽은 서버 안의 `ufw`로 우리가 관리한다(5.2).
 
 - 왜 적어 두나: 이 제약 때문에 아래 결정들이 나왔다. IAM 역할이 없어서 서버에 IAM 키를 두고(6.2), 스냅샷이 없어서 DB 백업을 직접 한다(9장)
@@ -149,7 +151,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | 시간대 | `Asia/Seoul`로 바꿔 둠 | 서버 로그와 매일 돌릴 DB 백업 시각을 한국 시간으로 읽기 위해. 앱은 이미 한국 시간으로 응답하므로 영향 없다 |
 | 셋팅 결과 | Ubuntu 24.04.4 · 4코어 · 15GB(처음 사용 약 0.6GB) · 디스크 309GB · 공인 IP `13.209.81.168`. Docker 29.9 + Compose v5.6(공식 저장소, 기본 로그 10MB × 3). 배포 폴더 `/opt/a301`(러너 계정 전용) | 기본 셋팅 기록. 다시 만들 일이 생기면 이 값과 비교한다 |
 | 로그 | json-file 10MB × 3(개발 서버와 같음) | 로그가 디스크를 채우지 않게 한다 |
-| CPU 버스트 | Lightsail 플랜은 버스트형(기준 CPU 사용률이 있음)이다. 미디어 중계 · AI가 기준치를 넘겨 CPU를 오래 쓰면 크레딧이 바닥나 서버 전체가 느려지므로 플랜의 기준치를 확인한다 **[확인 필요]** | 동시 면접 수를 정할 때 이 기준치가 상한이 된다 |
+| CPU 버스트 | Lightsail 플랜은 버스트형이다. 이 서버는 Linux $84 플랜(4 vCPU · 16GB · 320GB)이고 **기준치는 vCPU당 40%**다(AWS 문서 [Baseline CPU performance](https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html)). 2023-06-29 이전에 만든 서버는 같은 플랜이라도 22.5%인데, 이 서버는 2026-10-21(UTC)에 처음 부팅했다(`/var/log/cloud-init.log` 첫 줄, 11/02 확인). 평균 CPU가 40%를 넘는 동안 크레딧을 쓰고, 다 쓰면 40%로 묶여 서버 전체가 느려진다. 크레딧은 24시간 동안 모을 수 있는 양까지만 쌓인다 | 동시 면접 수를 정할 때 이 기준치가 상한이 된다. 크레딧 잔량은 SSAFY 계정 콘솔에서만 보이므로, 서버에서는 CPU `steal` 증가로 간접 확인한다 |
 
 ### 3.2 컨테이너
 
@@ -175,6 +177,10 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | `a301-prod-loki` · `alloy` | 로그 수집(3.3). `a301-prod-*` 로그를 7일 보관 | 없음 | 512m · 128m |
 
 모든 컨테이너 상한의 합계는 약 12.2GB(에이전트 4g 포함)다. 나머지 약 2.8GB를 OS · Docker · 러너가 쓴다. 이 서버 한 대로 늘릴 수 있는 동시 면접 수는 메모리로 약 20~30건이 끝이고, CPU(하루 평균 40%) · 녹화(Egress) · AI 작업자(작업을 하나씩 처리)가 그보다 먼저 막을 수 있다. 그 이상은 에이전트 · Egress · 작업자를 다른 서버로 나눠야 한다(1.1). 이미지 빌드는 이 서버에서 하지 않는다(8장).
+
+> **[결정] 에이전트(`a301-prod-ai-agent`)와 Egress(`a301-prod-egress`)를 우리 계정의 ASG 두 개로 따로 옮긴다**(에이전트 11/03, Egress 11/05). 설계 · 순서는 [에이전트 · Egress 오토스케일링 계획](../agent_autoscale_plan/README.md)(1장 · 10.1)이다. 옮긴 뒤 두 컨테이너는 이 서버에서 프로필(`agent-on-main` · `egress-on-main`)로 꺼 두고 되돌릴 때만 켠다. 이 표와 2장 구조는 운영에 반영한 뒤에 고친다(계획 10.1의 13). **다음 릴리즈에는 넣지 않는다**(11/05). 반영 뒤 master 배포를 ASG에 반영하는 방법은 계획 7.1이다
+
+- 왜 미리 적나: 위 표의 에이전트 4g · Egress 1g와 "동시 약 20~30건"은 두 컨테이너가 이 서버에 있다는 전제다. 지금 이 값을 바꾸려는 사람이 곧 옮겨 간다는 것을 알고 판단하게 한다
 
 - 왜 외부 노출을 LiveKit만 하나: 바깥에서 직접 닿는 곳이 적을수록 공격받을 지점이 줄어든다(1.1). 웹은 Tunnel로만 들어온다
 - 왜 AI 메모리는 [미정]인가: 에이전트는 면접마다 프로세스가 늘고, 분석 작업자는 라이브러리가 정해지지 않았다. 추측으로 잡으면 강제 종료가 나거나 메모리를 낭비하므로 실측해서 정한다
@@ -410,6 +416,7 @@ IAM 역할을 못 쓰므로 IAM 사용자 키를 서버에 둔다. 키마다 권
 - 왜 녹화 정책이 개발과 같은가: 개발에서 이미 동작하는 정책을 버킷만 바꿔 옮겼다. 좁히면(예: `recordings/raw/` 쓰기만) 운영에서만 실패할 수 있어 개발과 다르게 두지 않는다
 - 왜 앱에 `ListBucket`을 주나: 없으면 없는 파일을 확인할 때 S3가 404 대신 403을 돌려 BE(`S3FileStorage.exists`)가 오류로 처리한다
 - 앱 키 이름은 AWS SDK 기본 공급자가 읽는 이름이다. BE 코드는 자격 증명을 따로 설정하지 않는다
+- **녹화 키(`a301-prod-egress`)에는 아래 IP 조건을 넣지 않는다**(11/05). Egress를 ASG로 옮기면 업로드하는 공인 IP가 매번 바뀌어 막힌다. 대신 S3 게이트웨이 엔드포인트를 거치게 하고 `aws:SourceVpc` 조건을 건다 **[제안]**([오토스케일링 계획](../agent_autoscale_plan/README.md) 5.5). 아래 정책 초안의 `Principal`에서 녹화 키를 빼고 넣는다
 - IP 조건은 첫 운영 배포에서 녹화 · 프로필 업로드를 확인한 뒤 버킷 정책에 넣는다 **[제안]**. 왜: 처음부터 넣으면 업로드 실패가 키 문제인지 IP 조건 문제인지 가려내기 어렵다. 넣을 정책(기존 HTTPS 정책에 문장 추가, `<계정 ID>`는 콘솔에서 확인)
 
 ```json
@@ -458,6 +465,7 @@ GitLab CI/CD Variables. 비밀값은 Protected · Masked, 환경 범위 `prod/*`
 | 계정 `hanggeut` · 저장소 `hanggeut/a301` | X | 빌드 · 배포 작업. 비밀이 아니라 GitLab 변수가 아니라 `.gitlab-ci.yml`에 적는다 |
 | `LLM_CHAT_URL` · `LLM_MODEL` | X | AI 분석 작업자. compose에 적는다(개발 · 운영 같은 값, `gpt-4.1-mini`는 AI에 등록된 모델) |
 | `SONIOX_STT_MODEL` | X | AI 에이전트. 현재 기본값 `stt-rt-v5` |
+| `AGENT_IDLE_PROCESSES` | X | AI 에이전트가 미리 실행해 두는 프로세스 수(선택, 0 이상의 정수). 없으면 CPU 수(지금 서버 4). 개발과 다른 값을 쓰려고 범위 `prod/*` · `dev/*`로 따로 등록한다. 정수가 아니면 에이전트가 뜨지 않는다 |
 | `LIVEKIT_URL`(서버 내부 주소 `ws://a301-prod-livekit:7880`) · `LIVEKIT_PUBLIC_URL`(브라우저에 알려 줄 주소 `wss://rtc.hangguet.co.kr`) | X | AI 에이전트 · BE. 이름은 LiveKit SDK가 기본으로 읽는 이름에 맞춘다 |
 | `AWS_REGION` · `S3_BUCKET` | X | compose |
 
@@ -467,6 +475,7 @@ GitLab CI/CD Variables. 비밀값은 Protected · Masked, 환경 범위 `prod/*`
 |---|---|---|
 | `LIVEKIT_API_KEY` · `LIVEKIT_API_SECRET` | O | LiveKit Cloud 프로젝트에서 발급한 키 |
 | `SONIOX_API_KEY` | O | `dev/*` 범위에서 `dev/ai-agent`에 전달. 없으면 에이전트 배포 잡이 실패한다 |
+| `AGENT_IDLE_PROCESSES` | X | 선택. 개발 에이전트가 미리 실행해 두는 프로세스 수. 없으면 미니PC CPU 수 |
 | `LIVEKIT_URL` · `LIVEKIT_PUBLIC_URL` | X | `wss://a301-dev-gdbmpfm5.livekit.cloud` (브라우저 · 서버 모두 이 주소). 비밀이 아니라 `deploy/dev/compose.yml`에 적는다 |
 
 ## 8. 빌드 · 배포 (CI/CD)
@@ -478,6 +487,8 @@ develop → Release MR → master
 → prod-build (자동, yobi 미니PC 배포 러너 a301-mock-deploy) be · fe · ai · admin 이미지 빌드 → Docker Hub push (태그: <서비스>-<커밋 짧은 SHA>) → 미니PC에서 지움
 → prod-deploy (▶ 버튼, Lightsail 러너 a301-prod) deploy/prod/deploy.sh: Docker Hub 로그인(pull 토큰) → 파일 복사 → 백업 준비 → pull → up -d → 상태 확인 → 이미지 정리
 ```
+
+- 이 흐름은 **메인 서버만** 바꾼다. 에이전트 · Egress를 ASG로 옮긴 뒤에는 ASG 쪽에 SSM 이미지 태그 변경 · 인스턴스 새로 고침이 따로 필요하다([오토스케일링 계획](../agent_autoscale_plan/README.md) 7.1). 다음 릴리즈에는 ASG를 넣지 않으므로(11/05) 지금은 이 흐름 그대로다
 
 구현: `.gitlab-ci.yml`의 「운영 서버」, [`deploy/prod/deploy.sh`](../../deploy/prod/deploy.sh). 하는 일 · 롤백은 [`deploy/prod/README.md`](../../deploy/prod/README.md)의 「배포」(10/26 작성, 아직 실행 전).
 
@@ -493,7 +504,7 @@ develop → Release MR → master
 | Lightsail에 **protected** GitLab 러너(shell executor)를 둔다. master 파이프라인만 실행한다 | 아무 브랜치에서나 운영 서버 명령이 돌면 안 된다. 러너가 GitLab에 먼저 접속하므로 포트를 열 필요가 없다 |
 | 배포 작업은 `resource_group`(`prod-deploy`)으로 한 번에 하나만, 헬스 체크는 루프백 포트로 한다 **[결정]** | 배포가 겹치면 컨테이너 상태가 꼬인다. 헬스 체크 포트는 바깥에 열지 않는다 |
 | master 병합 시 **이미지 빌드는 자동, 운영 배포는 ▶ 버튼** **[결정]**(처음 안은 자동 배포) | 배포하면 에이전트 · LiveKit이 다시 떠 진행 중인 면접이 끊길 수 있어 시점을 사람이 고른다. 이미지를 미리 만들어 두어 버튼을 누르면 빨리 끝나고, 실패하면 배포만 다시 시도하기 쉽다. 안정되면 규칙 한 줄로 자동으로 바꿀 수 있다 |
-| 배포 파일은 `/opt/a301/prod`로 복사해 그 자리에서 compose를 실행한다. 설정 파일이 바뀐 서비스만 다시 시작한다 | 설정 파일 경로가 체크아웃 위치와 관계없이 같다. 파일 하나를 붙인 컨테이너는 파일이 바뀌어도 compose가 다시 만들지 않는다. LiveKit을 매번 다시 시작하면 면접이 끊긴다 |
+| 배포 파일은 `/opt/a301/prod`로 복사해 그 자리에서 compose를 실행한다. 설정 파일 해시를 라벨(`a301.config-hash`)로 붙여, 설정이 바뀐 서비스만 `up -d`가 다시 만든다(개발 모니터링과 같은 방식) | 설정 파일 경로가 체크아웃 위치와 관계없이 같다. 파일 하나를 붙인 컨테이너는 파일이 바뀌어도 compose가 다시 만들지 않는다. LiveKit을 매번 다시 시작하면 면접이 끊긴다. 비교 기준을 컨테이너 라벨로 두어 배포가 중간에 실패해도 다음 배포에서 맞춰지고, 이미지와 설정이 함께 바뀌어도 한 번만 다시 만든다 |
 
 ### 8.2 이미지 정리 **[결정]**
 
@@ -516,7 +527,9 @@ LiveKit · Egress · PostgreSQL · Redis · cloudflared · Prometheus · Grafana
 
 ### 8.3 롤백 **[제안]**
 
-- master에서 Run pipeline에 `IMAGE_TAG=<이전 커밋 SHA>`를 넘겨 배포 작업만 다시 돌린다
+- GitLab Deployments > Environments > `prod/app`에서 되돌릴 배포를 Re-deploy 한다. 그 커밋의 `prod-deploy`가 그 커밋의 이미지 · `deploy/prod/` 설정 · `deploy.sh`로 다시 돈다. 왜: 이미지 태그가 커밋 SHA라 Docker Hub에 모두 남아 있고, 설정까지 그 시점과 맞게 되돌아간다
+  - master에서 Run pipeline에 `IMAGE_TAG`를 넘기는 방법(처음 안)은 쓸 수 없다. `workflow.rules`가 수동 실행 파이프라인을 develop에서만 만든다
+  - S15P31A301-391 이전 커밋으로 되돌리면 예전 `deploy.sh`의 터널 확인이 SIGPIPE로 실패할 수 있다(14장). 컨테이너는 바뀌므로 잡 결과 대신 서버 상태 · 바깥 주소로 확인한다([`deploy/prod/README.md`](../../deploy/prod/README.md) 「배포」)
 - BE는 기동할 때 Flyway 마이그레이션을 적용하므로 DB는 되돌아가지 않는다. 마이그레이션은 이전 버전 코드와도 맞게(추가 먼저, 삭제는 나중에) 만든다. 왜: 그래야 이미지만 되돌려도 이전 코드가 새 DB에서 동작한다
 
 ## 9. 백업
@@ -546,7 +559,7 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 ### 준비
 
 - [x] pem · IP 받기, Docker 설치, 스왑, 시간대
-- [ ] Lightsail 플랜의 CPU 기준치 확인
+- [x] Lightsail 플랜의 CPU 기준치 확인(vCPU당 40%, 3.1)
 - [x] 포트 열기(UDP 7882 · 3478, TCP 7881 · 443), 바깥 네트워크와 SSAFY 와이파이에서 확인
 - [x] Cloudflare `a301-prod` 터널(`hangguet.co.kr`, `rtc.hangguet.co.kr`, `grafana.hangguet.co.kr`), `turn.hangguet.co.kr` DNS(프록시 끔), Always Use HTTPS
 - [x] TURN 인증서: certbot + Cloudflare DNS 플러그인 발급, 자동 갱신 · LiveKit 재시작 hook
@@ -631,7 +644,6 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 
 | 항목 | 상태 |
 |---|---|
-| Lightsail 플랜의 CPU 기준치 | 확인 필요 |
 | 동시 녹화 수 · Egress 메모리 | **[미정]** 실측 |
 | AI 에이전트 · 분석 작업자 메모리, 동시 면접 수 | **[미정]** 실측 |
 | 리액션 데이터 메시지 형식(12장) | **[미정]** (AI · FE) |
@@ -675,3 +687,9 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 | 인프라 | 3.2 | 운영 AI 에이전트 상한 1g → 4g. 3.2 합계를 모든 컨테이너 상한 합(약 11.8GB)으로 다시 적고, 이 서버 한 대의 동시 면접 한계를 적음 | 면접마다 처리 프로세스(약 150~200MB, 추정)가 면접이 끝날 때까지 떠 있어 1g로는 동시 4~6건에서 메모리가 넘쳐 진행 중인 면접이 모두 끊긴다. 동시 면접을 많이 받으려고 서버(15GB)에서 다른 상한을 빼고 남는 만큼 줬다. 100건처럼 그 이상은 에이전트 하나가 서버 메모리를 넘으므로 서버를 나눠야 한다 |
 | BE · 인프라 | 7 | BE의 브라우저용 LiveKit 주소 설정 이름을 `livekit.url` → `livekit.public-url`로 바꿈(hotfix, S15P31A301-285). 운영과 같이 두 주소를 다르게 넣는 재현 시험(`LiveKitInterviewRoomTest`) 추가. 환경 변수 이름(`LIVEKIT_URL` · `LIVEKIT_PUBLIC_URL`)과 compose는 그대로 | 첫 운영 배포에서 면접방에 들어갈 수 없었다. Spring이 환경 변수 `LIVEKIT_URL`(내부 주소)을 같은 이름의 설정 `livekit.url`로 읽어 `application.yml`의 `LIVEKIT_PUBLIC_URL` 값을 덮어써서, 브라우저가 `ws://a301-prod-livekit:7880`으로 접속하려다 막혔다. 개발 서버는 두 값이 같아 드러나지 않았다. compose로 덮는 임시 우회 대신 설정 이름을 환경 변수와 겹치지 않게 바꿔, 두 주소가 다른 어느 환경에서도 다시 생기지 않게 했다 |
 | 인프라 | 3.2 | 운영 Grafana 상한 384m → 768m, `GOMEMLIMIT=512MiB` 추가. 3.2 합계 약 11.8GB → 12.2GB | 10/28 운영 Grafana가 프로세스 메모리 약 380MB로 상한에 걸려 두 번 강제 종료됐다(dmesg `Memory cgroup out of memory`). 다시 뜬 뒤에도 실행 파일(약 195MB)이 메모리에서 밀려나 디스크를 계속 다시 읽었다 |
+| 인프라 | 3.1 · 11 · 13 | CPU 기준치를 vCPU당 40%로 확인(Linux $84 플랜, 2026-10-21 생성), 13장에서 뺌 | AWS 문서의 플랜별 기준치 표와 서버 첫 부팅 날짜(`cloud-init.log`)로 확인했다. 2023-06-29 이전 서버면 22.5%라 생성 날짜까지 확인했다. 부하 테스트 서버(t3.xlarge)도 vCPU당 40%라 결과를 운영에 옮길 수 있다 |
+| 인프라 | 8.1 | 운영 설정 파일 반영을 「배포 전후 서버 파일 해시 비교 → 바뀐 서비스 `restart`」에서 「설정 해시 라벨 → `up -d`가 바뀐 서비스만 다시 만듦」으로 바꿈(S15P31A301-391). 해시 변수 `A301_*_CONFIG_HASH` 7개는 `deploy.sh`가 넣고 compose에서 필수. 부하 테스트 `.env.example`에 고정값 추가 | 이전 방식은 바뀐 서비스를 스크립트 변수로만 기억해, 파일 복사 뒤 배포가 실패하면 다음 배포에서 그 서비스를 다시 시작하지 않았다. 또 이미지와 설정이 함께 바뀌면 `up -d`로 다시 만든 뒤 `restart`로 한 번 더 내려 LiveKit이면 면접이 두 번 끊겼다. 개발 모니터링(S15P31A301-381)과 방식을 맞췄다. 이 방식 뒤 첫 배포와 이전 커밋으로의 롤백은 7개 서비스가 한 번 다시 만들어진다 |
+| 인프라 | 8.1 | 운영 `deploy.sh` 순서를 「복사 → 백업 준비 → 검사 · pull → up」에서 「검사 · pull(체크아웃의 compose) → 백업 준비 → 복사 → up」으로 바꿈. cloudflared 로그(`Registered tunnel connection`) 확인을 빼고 바깥 주소 확인(120초)으로 터널까지 보며, 실패하면 cloudflared · Nginx 로그를 남김(S15P31A301-391) | 복사 뒤 pull이 실패하면 서버에 새 설정 파일과 예전 컨테이너가 남아, 컨테이너가 재시작될 때 예전 이미지와 새 설정이 섞였다. cloudflared는 버전 고정이라 대부분의 배포에서 다시 만들지 않아, 로그 확인이 예전 기동 때 줄로 통과했고 로그가 회전되면 연결이 멀쩡해도 실패할 수 있었다. 실제로 10/29 무렵 `e9874c74` 배포가 이 확인에서 실패했다. 터널은 연결돼 있었고, `set -o pipefail`에서 `docker logs | grep -q`가 맨 앞의 기동 줄을 찾자마자 끝나 42시간치 로그를 쓰던 `docker logs`가 SIGPIPE(141)로 죽어 파이프 전체가 실패로 처리됐다(로그가 파이프 버퍼 약 64KB보다 길면 매번 실패, 로컬에서 재현). 앱 컨테이너는 이미 새 이미지로 떠 있었지만 바깥 주소 확인 · 이미지 정리가 돌지 않았고 GitLab에는 실패한 배포로 남았다. 로그에 보인 Grafana 연결 실패(ERR)는 10/28 Grafana 강제 종료 때 줄로 원인이 아니다 |
+| 인프라 | 8.3 | 롤백 방법을 「master Run pipeline에 `IMAGE_TAG` 넘기기」에서 「Environments `prod/app`에서 Re-deploy」로 고침. 391 이전 커밋으로 되돌릴 때 예전 `deploy.sh`의 터널 확인이 실패할 수 있음을 적음(S15P31A301-391) | `workflow.rules`가 수동 실행 파이프라인을 develop에서만 만들어 처음 안은 쓸 수 없었다. 운영 README · `.gitlab-ci.yml`은 이미 Re-deploy를 적고 있어 문서끼리 달랐다 |
+| 인프라 | 8.1 | 운영 배포 확인에 바깥 주소 `rtc.hangguet.co.kr`(LiveKit `OK`) · `grafana.hangguet.co.kr/api/health`를 더하고, healthy 확인 뒤 20초 동안 모든 컨테이너의 재시작 수가 그대로인지 보는 확인을 더함(S15P31A301-391) | healthcheck가 없는 서비스 12개(LiveKit · Egress · Prometheus · Loki · Alloy · Grafana · cloudflared · exporter)는 설정이 틀려 뜨자마자 죽어도 restart로 다시 떠, 실행 중인 순간만 보는 확인을 통과했다. 바깥 주소는 앱만 봐서 LiveKit이 요청을 받지 못해도 배포가 성공할 수 있었다. 설정 해시로 설정이 바뀐 서비스가 다시 만들어지므로, 설정 오류는 이 확인에서 드러나야 한다 |
+| 인프라 | 3.2 · 6.2 | 에이전트 · Egress를 ASG 두 개로 따로 옮긴다는 결정과 계획 문서 링크를 3.2에 적음(표는 반영 뒤 고침). 6.2 버킷 IP 조건에서 녹화 키를 빼고 S3 게이트웨이 엔드포인트 + `aws:SourceVpc` 조건으로 바꾸는 안 **[제안]** | Egress를 ASG로 옮기면 업로드 공인 IP가 매번 바뀌어, 계획대로 IP 조건을 넣으면 녹화가 모두 막힌다. 왜 Egress를 따로 두는지는 [오토스케일링 계획](../agent_autoscale_plan/README.md) 1장 |

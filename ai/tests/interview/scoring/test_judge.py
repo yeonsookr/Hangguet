@@ -1,19 +1,16 @@
-import json
-import logging
-import math
 from collections.abc import Mapping
 from typing import Any
 
 import pytest
 
-from app.common.gms import GmsResult, TokenLogprob
+from app.common.answer import SttGap
+from app.common.gms import GmsResult
 from app.common.versions import REGISTRY, VersionKind
 from app.interview.scoring.judge import (
     PROMPT_VERSION,
     Criterion,
     StructureBrokenError,
     build_judge_messages,
-    level_probs,
     parse_judgement,
     score_judgements,
 )
@@ -22,29 +19,12 @@ from app.interview.speech import LONG_PAUSE_MS
 GOOD = {criterion.value: {"reason": "판정 근거", "level": 3} for criterion in Criterion}
 
 
-def result(
-    content: Mapping[str, Any] | None = None, tokens: list[TokenLogprob] | None = None
-) -> GmsResult:
-    return GmsResult(dict(GOOD if content is None else content), tokens, "test-model")
-
-
-def response_tokens(
-    missing: Criterion | None = None, reason: str = "판정 근거"
-) -> list[TokenLogprob]:
-    tokens = [TokenLogprob("{", 0, {})]
-    for index, criterion in enumerate(Criterion):
-        prefix = ("," if index else "") + json.dumps(criterion.value)
-        prefix += ': {"reason": ' + json.dumps(reason) + ', "level":'
-        top = {} if criterion is missing else {"1": math.log(0.1), "2": math.log(0.3)}
-        if criterion is not missing:
-            top.update({"3": math.log(0.4), " 3": math.log(0.2), "4": math.log(0.01)})
-        tokens += [TokenLogprob(prefix, 0, {}), TokenLogprob(" 3", 0, top)]
-        tokens.append(TokenLogprob("}", 0, {}))
-    return tokens + [TokenLogprob("}", 0, {})]
+def result(content: Mapping[str, Any] | None = None) -> GmsResult:
+    return GmsResult(dict(GOOD if content is None else content), "test-model")
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "score-answer-v1"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "score-answer-v2"
 
 
 def test_prompt_uses_supplied_evidence_without_new_graduate_restriction() -> None:
@@ -102,88 +82,39 @@ def test_non_object_criterion_is_structure_failure() -> None:
         parse_judgement(result({**GOOD, "LOGIC": 3}))
 
 
-def test_probabilities_are_merged_and_recorded_per_criterion() -> None:
-    judged = parse_judgement(result(tokens=response_tokens()))
-    assert judged[Criterion.LOGIC].probs == pytest.approx({1: 0.1, 2: 0.3, 3: 0.6})
-    scored = score_judgements(judged)
-    assert scored["LOGIC"] == {
-        "level": 3,
-        "score": 80,
-        "scoreMethod": "PROBABILITY",
-        "reason": "판정 근거",
-    }
-    assert all(item["scoreMethod"] == "PROBABILITY" for item in scored.values())
-
-
-@pytest.mark.parametrize("missing", list(Criterion))
-def test_only_missing_probability_uses_fixed_score(
-    missing: Criterion, caplog: pytest.LogCaptureFixture
-) -> None:
-    with caplog.at_level(logging.WARNING, logger="app.interview.scoring.judge"):
-        scored = score_judgements(parse_judgement(result(tokens=response_tokens(missing))))
-    assert scored[missing]["score"] == 90
-    assert scored[missing]["scoreMethod"] == "FIXED"
-    for criterion in Criterion:
-        if criterion is not missing:
-            assert scored[criterion]["score"] == 80
-            assert scored[criterion]["scoreMethod"] == "PROBABILITY"
-    assert len(caplog.records) == 1
-    assert missing in caplog.records[0].getMessage()
-
-
-def test_absent_probabilities_use_fixed_scores() -> None:
-    scored = score_judgements(parse_judgement(result()))
-    assert all(item["score"] == 90 and item["scoreMethod"] == "FIXED" for item in scored.values())
-
-
-def test_json_keys_inside_reason_are_not_probability_positions() -> None:
-    tokens = response_tokens(reason='"DELIVERY": {"level": 1}, "level": 2')
-    head = TokenLogprob('<think>"JOB_FIT": {"level":1}</think>', 0, {"1": 0})
-    assert level_probs([head, *tokens], Criterion.DELIVERY) == pytest.approx(
-        {1: 0.1, 2: 0.3, 3: 0.6}
-    )
-
-
-@pytest.mark.parametrize("logprob", [-800.0, math.nan, math.inf, 1.0])
-def test_unusable_probabilities_fall_back_to_fixed(logprob: float) -> None:
-    tokens = response_tokens()
-    tokens[2] = TokenLogprob(" 3", 0, {"3": logprob})
-    scored = score_judgements(parse_judgement(result(tokens=tokens)))
-    assert scored["JOB_FIT"]["scoreMethod"] == "FIXED"
-    assert scored["LOGIC"]["scoreMethod"] == "PROBABILITY"
-
-
-@pytest.mark.parametrize("text", ["", "not json", "{}", '{"JOB_FIT": {"reason": "근거"}}'])
-def test_missing_probability_position_returns_none(text: str) -> None:
-    assert level_probs([TokenLogprob(text, 0, {"3": 0})], Criterion.JOB_FIT) is None
-
-
-def test_split_hangul_byte_tokens_keep_level_probability() -> None:
-    """한 글자가 여러 토큰으로 나뉘어 바이트 표기로 전달돼도 단계 확률을 해석한다.
-
-    실제 GMS(gpt-4.1-mini)는 「쿼」를 바이트 표기 토큰 세 개로 전달했다.
+@pytest.mark.parametrize(("level", "score"), [(1, 50), (2, 70), (3, 90)])
+def test_every_criterion_uses_fixed_level_score(level: int, score: int) -> None:
+    """gpt-5.6-terra 등 시험한 GMS 모델 중 gpt-4.1-mini를 제외한 모델이 logprobs를 지원하지 않으므로
+    모든 항목을 판정 단계의 고정 점수로 계산한다.
     """
-    tokens = [
-        TokenLogprob('{"JOB_FIT": {"reason": "느린', 0, {}),
-        TokenLogprob(r" \xec", 0, {}),
-        TokenLogprob(r"\xbf", 0, {}),
-        TokenLogprob(r"\xbc", 0, {}),
-        TokenLogprob('리 로그", "level":', 0, {}),
-        TokenLogprob(" 3", 0, {"3": math.log(0.75), "2": math.log(0.25)}),
-        TokenLogprob("}}", 0, {}),
-    ]
-    assert level_probs(tokens, Criterion.JOB_FIT) == pytest.approx({3: 0.75, 2: 0.25})
+    content = {criterion.value: {"reason": "판정 근거", "level": level} for criterion in Criterion}
+    scored = score_judgements(parse_judgement(result(content)))
+    assert scored == {
+        criterion.value: {
+            "level": level,
+            "score": score,
+            "scoreMethod": "FIXED",
+            "reason": "판정 근거",
+        }
+        for criterion in Criterion
+    }
 
 
-def test_escaped_backslash_in_reason_is_not_treated_as_byte_token() -> None:
-    tokens = response_tokens(reason=r"경로 C:\x41")
-    assert level_probs(tokens, Criterion.LOGIC) == pytest.approx({1: 0.1, 2: 0.3, 3: 0.6})
+def test_prompt_marks_stt_gaps_and_does_not_penalize_them() -> None:
+    """AI 명세 3장 판정 입력: 끊긴 위치를 추가하고,
+    그 앞뒤의 말 중단·반복은 감점 근거로 삼지 않는다.
+    """
+    system, user = (
+        m["content"]
+        for m in build_judge_messages("질문", "기준", "답변", None, (SttGap(1200, 4000),))
+    )
+    assert "[음성 인식이 끊긴 구간(답변 시작 기준)]\n- 1.2~4.0초" in user
+    assert "그 앞뒤의 말 중단·반복을 감점 근거로 삼지 않는다" in user
+    assert "음성 인식" not in system
 
 
-def test_combined_digit_and_punctuation_token_has_no_level_probability() -> None:
-    tokens = [
-        TokenLogprob('{"JOB_FIT": {"level":', 0, {}),
-        TokenLogprob("3}", 0, {"3}": 0}),
-        TokenLogprob("}", 0, {}),
-    ]
-    assert level_probs(tokens, Criterion.JOB_FIT) is None
+def test_prompt_without_stt_gaps_has_no_gap_section() -> None:
+    """끊김이 없으면 끊김을 언급하지 않는다."""
+    messages = build_judge_messages("질문", "기준", "답변", None)
+    assert all("음성 인식" not in m["content"] for m in messages)
+    assert all("앞뒤의 말 중단·반복" not in m["content"] for m in messages)

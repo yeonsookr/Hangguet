@@ -37,14 +37,16 @@ public class UserController {
 
     private static final String ME_EXAMPLE =
             """
-            { "id": 1, "email": "example@ssafy.com", "nickname": "면접왕", "profileImageUrl": "https://…",
+            { "id": 1, "email": "example@ssafy.com", "nickname": "면접왕", "socialProvider": null,
+              "linkedProvider": null, "profileImageUrl": "https://…",
               "createdAt": "2026-09-01T10:00:00+09:00", "currentStreak": 7 }\
             """;
     private static final String NICKNAME_CHANGE_EXAMPLE =
             """
-            { "id": 1, "email": "example@ssafy.com", "nickname": "면접왕", "profileImageUrl": "https://…",
-              "createdAt": "2026-09-01T10:00:00+09:00", "currentStreak": 7, "accessToken": "eyJ…",
-              "expiresIn": 3600 }\
+            { "id": 1, "email": "example@ssafy.com", "nickname": "면접왕", "socialProvider": null,
+              "linkedProvider": null, "profileImageUrl": "https://…",
+              "createdAt": "2026-09-01T10:00:00+09:00", "currentStreak": 7,
+              "accessToken": "eyJ…", "expiresIn": 3600 }\
             """;
     private static final String PASSWORD_CHANGE_EXAMPLE =
             """
@@ -87,6 +89,8 @@ public class UserController {
                 me.id(),
                 me.email(),
                 nickname,
+                me.socialProvider(),
+                me.linkedProvider(),
                 me.profileImageUrl(),
                 me.createdAt(),
                 me.currentStreak(),
@@ -111,6 +115,15 @@ public class UserController {
                                     @ExampleObject(
                                             name = "PASSWORD_MISMATCH",
                                             value = ErrorExamples.PASSWORD_MISMATCH)))
+    @ApiResponse(
+            responseCode = "409",
+            content =
+                    @Content(
+                            mediaType = ErrorExamples.PROBLEM,
+                            examples =
+                                    @ExampleObject(
+                                            name = "PASSWORD_NOT_SET",
+                                            value = ErrorExamples.PASSWORD_NOT_SET)))
     @PatchMapping("/password")
     public PasswordChangeResponse changePassword(
             @Valid @RequestBody PasswordChangeRequest request) {
@@ -164,7 +177,9 @@ public class UserController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deleteProfileImage() {}
 
-    @Operation(summary = "2.7 회원 탈퇴", description = "회원을 탈퇴 처리하고 모든 토큰을 무효로 만든다.")
+    @Operation(
+            summary = "2.7 회원 탈퇴",
+            description = "회원을 탈퇴 처리하고 모든 토큰을 무효로 만든다. 소셜 회원은 비밀번호 없이 탈퇴한다.")
     @ApiResponse(responseCode = "204")
     @ApiResponse(
             responseCode = "400",

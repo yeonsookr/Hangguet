@@ -19,6 +19,26 @@ public final class ErrorExamples {
               "errors": [ { "field": "objectKey", "reason": "본인에게 발급된 키가 아닙니다." } ] }\
             """;
 
+    public static final String PAGE_SIZE_INVALID =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "입력값을 확인해 주세요.",
+              "instance": "/api/v1/applications/12/interview-sessions", "code": "VALIDATION_FAILED",
+              "errors": [ { "field": "size", "reason": "1~20입니다." } ] }\
+            """;
+
+    public static final String INTERNAL_ERROR =
+            """
+            { "title": "Internal Server Error", "status": 500, "detail": "잠시 후 다시 시도해 주세요.",
+              "instance": "/api/v1/applications/12/interview-sessions", "code": "INTERNAL_ERROR" }\
+            """;
+
+    public static final String GAZE_RATIO_INVALID =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "입력값을 확인해 주세요.",
+              "instance": "/api/v1/interview-sessions/55/end", "code": "VALIDATION_FAILED",
+              "errors": [ { "field": "gazeRatio", "reason": "0~100입니다." } ] }\
+            """;
+
     public static final String LOGIN_FAILED =
             """
             { "title": "Unauthorized", "status": 401, "detail": "이메일 또는 비밀번호를 확인해 주세요.",
@@ -44,6 +64,87 @@ public final class ErrorExamples {
             { "title": "Bad Request", "status": 400, "detail": "비밀번호가 맞지 않아요.",
               "instance": "/api/v1/users/me/password", "code": "PASSWORD_MISMATCH" }\
             """;
+    public static final String PASSWORD_NOT_SET =
+            """
+            { "title": "Conflict", "status": 409, "detail": "소셜 로그인 회원은 비밀번호가 없어요.",
+              "instance": "/api/v1/users/me/password", "code": "PASSWORD_NOT_SET" }\
+            """;
+    public static final String PRACTICE_ALARM_UNAVAILABLE =
+            """
+            { "title": "Conflict", "status": 409, "detail": "카카오 계정을 연결한 회원만 연습 알림을 받을 수 있어요.",
+              "instance": "/api/v1/users/me/practice-alarm", "code": "PRACTICE_ALARM_UNAVAILABLE" }\
+            """;
+    public static final String KAKAO_CONSENT_FAILED =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "카카오 동의를 확인하지 못했어요. 다시 시도해 주세요.",
+              "instance": "/api/v1/users/me/practice-alarm", "code": "KAKAO_CONSENT_FAILED" }\
+            """;
+    public static final String KAKAO_ACCOUNT_MISMATCH =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "로그인에 쓰는 카카오 계정으로 동의해 주세요.",
+              "instance": "/api/v1/users/me/practice-alarm", "code": "KAKAO_ACCOUNT_MISMATCH" }\
+            """;
+    public static final String KAKAO_MESSAGE_CONSENT_REQUIRED =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "카카오톡 메시지 전송에 동의해야 알림을 받을 수 있어요.",
+              "instance": "/api/v1/users/me/practice-alarm", "code": "KAKAO_MESSAGE_CONSENT_REQUIRED" }\
+            """;
+    public static final String KAKAO_UNAVAILABLE =
+            """
+            { "title": "Service Unavailable", "status": 503, "detail": "카카오 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.",
+              "instance": "/api/v1/users/me/practice-alarm", "code": "KAKAO_UNAVAILABLE" }\
+            """;
+    public static final String SOCIAL_LOGIN_FAILED =
+            """
+            { "title": "Unauthorized", "status": 401, "detail": "소셜 로그인에 실패했어요. 다시 시도해 주세요.",
+              "instance": "/api/v1/auth/oauth/kakao", "code": "SOCIAL_LOGIN_FAILED" }\
+            """;
+    public static final String SOCIAL_LOGIN_UNAVAILABLE =
+            """
+            { "title": "Service Unavailable", "status": 503, "detail": "소셜 로그인 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.",
+              "instance": "/api/v1/auth/oauth/kakao", "code": "SOCIAL_LOGIN_UNAVAILABLE" }\
+            """;
+    public static final String SOCIAL_EMAIL_REQUIRED =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "이메일 제공에 동의해야 가입할 수 있어요.",
+              "instance": "/api/v1/auth/oauth/kakao", "code": "SOCIAL_EMAIL_REQUIRED" }\
+            """;
+    public static final String SOCIAL_EMAIL_DUPLICATED =
+            """
+            { "title": "Conflict", "status": 409, "detail": "이미 가입한 이메일이에요. 처음 가입한 방법으로 로그인해 주세요.",
+              "instance": "/api/v1/auth/oauth/kakao", "code": "SOCIAL_EMAIL_DUPLICATED" }\
+            """;
+    public static final String SIGNUP_TOKEN_INVALID =
+            """
+            { "title": "Unauthorized", "status": 401, "detail": "가입 시간이 지났어요. 다시 로그인해 주세요.",
+              "instance": "/api/v1/auth/oauth/signup", "code": "SIGNUP_TOKEN_INVALID" }\
+            """;
+    public static final String SOCIAL_LINK_FAILED =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "카카오 계정을 확인하지 못했어요. 다시 시도해 주세요.",
+              "instance": "/api/v1/users/me/social-accounts/kakao", "code": "SOCIAL_LINK_FAILED" }\
+            """;
+    public static final String SOCIAL_ALREADY_LINKED =
+            """
+            { "title": "Conflict", "status": 409, "detail": "이미 연결한 소셜 계정이 있어요.",
+              "instance": "/api/v1/users/me/social-accounts/kakao", "code": "SOCIAL_ALREADY_LINKED" }\
+            """;
+    public static final String SOCIAL_ACCOUNT_IN_USE =
+            """
+            { "title": "Conflict", "status": 409, "detail": "다른 회원이 쓰고 있는 카카오 계정이에요.",
+              "instance": "/api/v1/users/me/social-accounts/kakao", "code": "SOCIAL_ACCOUNT_IN_USE" }\
+            """;
+    public static final String ATTACHMENT_KEY_INVALID =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "입력값을 확인해 주세요.",
+              "instance": "/api/v1/inquiries", "code": "VALIDATION_FAILED",
+              "errors": [ { "field": "attachmentKeys", "reason": "발급되지 않았거나 이미 쓴 키입니다." } ] }\
+            """;
+    public static final String INQUIRY_FILE_NOT_FOUND =
+            """
+            { "title": "Not Found", "status": 404, "detail": "업로드한 파일을 찾을 수 없어요.",
+              "instance": "/api/v1/inquiries", "code": "FILE_NOT_FOUND" }\
+            """;
     public static final String FILE_NOT_FOUND =
             """
             { "title": "Not Found", "status": 404, "detail": "업로드한 파일을 찾을 수 없어요.",
@@ -54,16 +155,11 @@ public final class ErrorExamples {
             { "title": "Not Found", "status": 404, "detail": "지원서를 찾을 수 없어요.",
               "instance": "/api/v1/applications/0", "code": "APPLICATION_NOT_FOUND" }\
             """;
-    public static final String APPLICATION_IN_USE =
-            """
-            { "title": "Conflict", "status": 409, "detail": "면접에 사용한 지원서는 수정하거나 삭제할 수 없어요.",
-              "instance": "/api/v1/applications/9", "code": "APPLICATION_IN_USE" }\
-            """;
     public static final String COVER_LETTER_UNUSABLE =
             """
             { "title": "Bad Request", "status": 400, "detail": "입력값을 확인해 주세요.",
               "instance": "/api/v1/applications", "code": "VALIDATION_FAILED",
-              "errors": [ { "field": "coverLetter", "reason": "면접 질문을 만들기 어려운 자기소개서예요. 지원 동기나 경험을 조금 더 구체적으로 적어 주세요." } ] }\
+              "errors": [ { "field": "coverLetterItems", "reason": "면접 질문을 만들기 어려운 자기소개서예요. 지원 동기나 경험을 조금 더 구체적으로 적어 주세요." } ] }\
             """;
     public static final String COVER_LETTER_CHECK_UNAVAILABLE =
             """

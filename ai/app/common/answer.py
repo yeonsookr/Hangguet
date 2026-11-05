@@ -6,6 +6,7 @@
 """
 
 import unicodedata
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 # BE @NotBlank(Hibernate Validator 9)는 Java String.isBlank로 검사한다.
@@ -30,6 +31,22 @@ class SpeechToken:
 
 
 @dataclass(frozen=True)
+class SttGap:
+    """STT가 끊겨 음성을 인식하지 못한 구간(answer.completed sttGaps, AI 명세 6.2·6.5).
+
+    시각은 답변 시작 기준 밀리초이고 start_ms ≤ end_ms다.
+    채점·결과 생성은 이 구간의 쉼과 앞뒤의 말 중단·반복을
+    지원자의 것으로 간주하지 않는다(AI 명세 3·4장).
+    """
+
+    start_ms: int
+    end_ms: int
+
+    def to_json(self) -> dict[str, int]:
+        return {"startMs": self.start_ms, "endMs": self.end_ms}
+
+
+@dataclass(frozen=True)
 class VoiceMetrics:
     """면접 에이전트가 실시간 음성으로 계산한 말끝 흐림·억양 폭(AI 명세 3장, answers.speech).
 
@@ -42,6 +59,30 @@ class VoiceMetrics:
 
     def to_json(self) -> dict[str, float | None]:
         return {"trailingOffRatio": self.trailing_off_ratio, "pitchRangeSt": self.pitch_range_st}
+
+
+@dataclass(frozen=True)
+class ImpressionSample:
+    """답변 중 사진 한 장의 인상 판단(answers.speech.impressions.items, AI 명세 6.6).
+
+    at_ms는 답변 시작 기준 밀리초, face는 실제 얼굴 확률,
+    scores는 6항목 점수(0~100, 받지 못하면 None)다.
+    """
+
+    at_ms: int
+    face: float
+    scores: Mapping[str, float | None]
+
+
+@dataclass(frozen=True)
+class TimelineInput:
+    """다시보기 타임라인 계산에 쓰는 답변의 값(AI 명세 4장 다시보기 타임라인 입력).
+
+    에이전트가 실시간으로만 구할 수 있어 answers.speech에 저장된 값이다. 구하지 못했으면 None이다.
+    """
+
+    trailing_off_at_ms: tuple[int, ...] | None
+    impressions: tuple[ImpressionSample, ...] | None
 
 
 def _is_java_whitespace(char: str) -> bool:

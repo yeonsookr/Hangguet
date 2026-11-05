@@ -15,11 +15,27 @@ public enum ErrorCode {
     AGREEMENT_REQUIRED(HttpStatus.BAD_REQUEST, "필수 약관에 모두 동의해 주세요."),
     EMAIL_DUPLICATED(HttpStatus.CONFLICT, "이미 사용 중인 이메일이에요."),
     PASSWORD_MISMATCH(HttpStatus.BAD_REQUEST, "비밀번호가 맞지 않아요."),
+    PASSWORD_NOT_SET(HttpStatus.CONFLICT, "소셜 로그인 회원은 비밀번호가 없어요."),
+    SOCIAL_LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했어요. 다시 시도해 주세요."),
+    SOCIAL_LOGIN_UNAVAILABLE(
+            HttpStatus.SERVICE_UNAVAILABLE, "소셜 로그인 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
+    SOCIAL_EMAIL_REQUIRED(HttpStatus.BAD_REQUEST, "이메일 제공에 동의해야 가입할 수 있어요."),
+    SOCIAL_EMAIL_DUPLICATED(HttpStatus.CONFLICT, "이미 가입한 이메일이에요. 처음 가입한 방법으로 로그인해 주세요."),
+    SIGNUP_TOKEN_INVALID(HttpStatus.UNAUTHORIZED, "가입 시간이 지났어요. 다시 로그인해 주세요."),
+    SOCIAL_LINK_FAILED(HttpStatus.BAD_REQUEST, "카카오 계정을 확인하지 못했어요. 다시 시도해 주세요."),
+    SOCIAL_ALREADY_LINKED(HttpStatus.CONFLICT, "이미 연결한 소셜 계정이 있어요."),
+    SOCIAL_ACCOUNT_IN_USE(HttpStatus.CONFLICT, "다른 회원이 쓰고 있는 카카오 계정이에요."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "업로드한 파일을 찾을 수 없어요."),
+
+    // 연습 알림
+    PRACTICE_ALARM_UNAVAILABLE(HttpStatus.CONFLICT, "카카오 계정을 연결한 회원만 연습 알림을 받을 수 있어요."),
+    KAKAO_CONSENT_FAILED(HttpStatus.BAD_REQUEST, "카카오 동의를 확인하지 못했어요. 다시 시도해 주세요."),
+    KAKAO_ACCOUNT_MISMATCH(HttpStatus.BAD_REQUEST, "로그인에 쓰는 카카오 계정으로 동의해 주세요."),
+    KAKAO_MESSAGE_CONSENT_REQUIRED(HttpStatus.BAD_REQUEST, "카카오톡 메시지 전송에 동의해야 알림을 받을 수 있어요."),
+    KAKAO_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "카카오 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
 
     // 지원서
     APPLICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "지원서를 찾을 수 없어요."),
-    APPLICATION_IN_USE(HttpStatus.CONFLICT, "면접에 사용한 지원서는 수정하거나 삭제할 수 없어요."),
     COVER_LETTER_CHECK_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE, "자기소개서를 확인하지 못했어요. 잠시 후 다시 시도해 주세요."),
 

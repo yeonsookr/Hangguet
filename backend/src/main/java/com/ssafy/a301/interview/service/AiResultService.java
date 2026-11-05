@@ -3,6 +3,7 @@ package com.ssafy.a301.interview.service;
 import com.ssafy.a301.interview.domain.AiJob;
 import com.ssafy.a301.interview.domain.AnalysisStep;
 import com.ssafy.a301.interview.domain.Answer;
+import com.ssafy.a301.interview.domain.AnswerSpeech;
 import com.ssafy.a301.interview.domain.AnswerToken;
 import com.ssafy.a301.interview.domain.Criterion;
 import com.ssafy.a301.interview.domain.InterviewPlan;
@@ -15,6 +16,7 @@ import com.ssafy.a301.interview.domain.RecordingStatus;
 import com.ssafy.a301.interview.domain.SessionScore;
 import com.ssafy.a301.interview.domain.SessionStatus;
 import com.ssafy.a301.interview.domain.SpeechMetric;
+import com.ssafy.a301.interview.domain.SttGap;
 import com.ssafy.a301.interview.dto.AiResultMessage;
 import com.ssafy.a301.interview.dto.AiResultMessage.CriterionScore;
 import com.ssafy.a301.interview.dto.AiResultMessage.EvaluatedAnswer;
@@ -27,6 +29,7 @@ import com.ssafy.a301.interview.repository.RecordingRepository;
 import com.ssafy.a301.interview.repository.SessionRuntimeStore;
 import com.ssafy.a301.interview.repository.SessionScoreRepository;
 import com.ssafy.a301.interview.repository.SpeechMetricRepository;
+import com.ssafy.a301.interview.room.InterviewRoom;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.OffsetDateTime;
@@ -60,6 +63,9 @@ public class AiResultService {
     private static final int MAX_HEADLINE_LENGTH = 30;
     // 말하기 지표 컬럼 NUMERIC(5, 2)
     private static final BigDecimal MAX_METRIC = new BigDecimal("999.99");
+    // 배정 거절 이유(AI 명세 1.4). 이유로 처리를 나누지는 않지만 모르는 값은 실패 목록으로 보낸다
+    private static final Set<String> REJECT_REASONS =
+            Set.of("INVALID_ASSIGNMENT", "CAPACITY_EXCEEDED");
 
     /** 처리 결과. 둘 다 처리를 끝낸 것이라 큐에서 지운다 */
     public enum Outcome {
@@ -76,6 +82,7 @@ public class AiResultService {
     private final RecordingRepository recordings;
     private final SessionRuntimeStore runtimes;
     private final AiJobService aiJobs;
+    private final InterviewRoom rooms;
     private final TransactionTemplate transactions;
 
     public AiResultService(
@@ -88,6 +95,7 @@ public class AiResultService {
             RecordingRepository recordings,
             SessionRuntimeStore runtimes,
             AiJobService aiJobs,
+            InterviewRoom rooms,
             TransactionTemplate transactions) {
         this.sessions = sessions;
         this.questions = questions;
@@ -98,6 +106,7 @@ public class AiResultService {
         this.recordings = recordings;
         this.runtimes = runtimes;
         this.aiJobs = aiJobs;
+        this.rooms = rooms;
         this.transactions = transactions;
     }
 
@@ -121,6 +130,7 @@ public class AiResultService {
                     case "evaluation.failed" -> evaluationFailed(sessionId, message);
                     case "recording.merged" -> recordingMerged(sessionId, message);
                     case "recording.mergeFailed" -> recordingMergeFailed(sessionId, message);
+                    case "assignment.rejected" -> assignmentRejected(sessionId, message);
                     default ->
                             throw new InvalidAiResultException("처리하지 않는 결과 종류: " + message.type());
                 };
@@ -138,24 +148,31 @@ public class AiResultService {
         return Outcome.SAVED;
     }
 
-    // 이미 플랜이 있거나 GENERATING이 아니면(재생성 전 늦게 온 결과, 시간 초과로 실패 처리됨) 버린다
+    // 이미 플랜이 있거나 GENERATING이 아니면(재생성 전 늦게 온 결과, 시간 초과로 실패 처리됨) 버린다.
+    // 질문 수는 개인 면접 5개, 그룹 면접 2개다(AI 명세 2장 questionCount)
     private Outcome planCompleted(long sessionId, AiResultMessage message) {
         List<PlanQuestion> planQuestions = required(message.questions(), "questions");
-        boolean seqOneToFive =
-                planQuestions.size() == InterviewPlan.QUESTION_COUNT
-                        && IntStream.rangeClosed(1, InterviewPlan.QUESTION_COUNT)
+        InterviewSession session = sessions.findById(sessionId).orElse(null);
+        if (session == null) {
+            return Outcome.DISCARDED;
+        }
+        int count = InterviewPlan.questionCount(session);
+        boolean seqOneToCount =
+                planQuestions.size() == count
+                        && IntStream.rangeClosed(1, count)
                                 .allMatch(
                                         seq ->
                                                 planQuestions.stream()
                                                         .anyMatch(q -> q.seq() == seq));
-        if (!seqOneToFive) {
-            throw new InvalidAiResultException("질문은 seq 1~5로 5개여야 한다: session=" + sessionId);
+        if (!seqOneToCount) {
+            throw new InvalidAiResultException(
+                    "질문은 seq 1~%d로 %d개여야 한다: session=%d".formatted(count, count, sessionId));
         }
         // 질문 글·채점 기준이 비면 저장은 되지만 질문을 낼 때(question.started) 저장할 수 없다
         if (planQuestions.stream().anyMatch(q -> isBlank(q.content()) || isBlank(q.criteria()))) {
             throw new InvalidAiResultException("질문 글·채점 기준이 비었다: session=" + sessionId);
         }
-        if (!isPlanGenerating(sessionId) || !sessions.existsById(sessionId)) {
+        if (!isPlanGenerating(sessionId)) {
             return Outcome.DISCARDED;
         }
         if (plans.existsById(sessionId)) {
@@ -184,9 +201,15 @@ public class AiResultService {
         return Outcome.SAVED;
     }
 
-    // 질문 행은 에이전트가 말하기 시작할 때 만든다. 같은 seq가 있거나 면접 중이 아니면 버린다
+    // 질문 행은 에이전트가 말하기 시작할 때 실제로 출제한 질문으로 만든다(꼬리질문은 플랜과 다르다, AI 명세 2.2).
+    // 같은 seq가 있거나 면접 중이 아니면 버린다
     private Outcome questionStarted(long sessionId, AiResultMessage message) {
         int seq = requiredSeq(message);
+        OffsetDateTime startedAt = required(message.startedAt(), "startedAt");
+        if (isBlank(message.content()) || isBlank(message.criteria())) {
+            throw new InvalidAiResultException(
+                    "질문 글·채점 기준이 비었다: session=" + sessionId + ", seq=" + seq);
+        }
         return transactions.execute(
                 status -> {
                     InterviewSession session = lockInProgress(sessionId);
@@ -194,23 +217,15 @@ public class AiResultService {
                             || questions.findBySessionIdAndSeq(sessionId, seq).isPresent()) {
                         return Outcome.DISCARDED;
                     }
-                    String content =
-                            plans.findById(sessionId)
-                                    .flatMap(plan -> plan.question(seq))
-                                    .map(PlanQuestion::content)
-                                    .orElseThrow(
-                                            () ->
-                                                    new InvalidAiResultException(
-                                                            "플랜에 "
-                                                                    + seq
-                                                                    + "번 질문이 없다: session="
-                                                                    + sessionId));
                     questions.save(
                             new InterviewQuestion(
                                     session,
                                     seq,
-                                    content,
-                                    required(message.startedAt(), "startedAt")));
+                                    message.content(),
+                                    message.criteria(),
+                                    message.promptVersion(),
+                                    message.modelVersion(),
+                                    startedAt));
                     return Outcome.SAVED;
                 });
     }
@@ -232,6 +247,8 @@ public class AiResultService {
                     "토큰은 10,000개 이하, 0 ≤ startMs ≤ endMs다: session=" + sessionId + " seq=" + seq);
         }
         OffsetDateTime answerStartedAt = required(message.answerStartedAt(), "answerStartedAt");
+        AnswerSpeech speech = validTimeline(message.speech(), sessionId, seq);
+        List<SttGap> sttGaps = validSttGaps(message.sttGaps(), sessionId, seq);
         return transactions.execute(
                 status -> {
                     InterviewSession session = lockInProgress(sessionId);
@@ -249,7 +266,8 @@ public class AiResultService {
                                             question,
                                             content,
                                             tokens,
-                                            message.speech(),
+                                            speech,
+                                            sttGaps,
                                             answerStartedAt));
                     aiJobs.enqueue(AiJob.scoreAnswer(sessionId, answer.getId()));
                     return Outcome.SAVED;
@@ -330,6 +348,9 @@ public class AiResultService {
                                                             result.improvePoint(),
                                                             result.evaluation()));
                             sessionScores.deleteBySessionId(sessionId);
+                            // 시선 비율은 AI가 아니라 5.8에서 받으므로 지우기 전에 읽어 새 행에 이어 쓴다
+                            BigDecimal gazeRatio =
+                                    speechMetrics.findGazeRatio(sessionId).orElse(null);
                             speechMetrics.deleteBySessionId(sessionId);
                             scores.forEach(
                                     score ->
@@ -339,15 +360,20 @@ public class AiResultService {
                                                             score.criterion(),
                                                             score.score(),
                                                             score.comment())));
-                            if (session.isVideo() && metrics != null) {
-                                speechMetrics.save(
-                                        new SpeechMetric(
-                                                session,
-                                                metrics.fillerPerMin(),
-                                                metrics.longPauseCount(),
-                                                metrics.speedDeviationPct(),
-                                                metrics.trailingOffRatio(),
-                                                metrics.pitchRangeSt()));
+                            if (session.isVideo() && (metrics != null || gazeRatio != null)) {
+                                SpeechMetric metric =
+                                        metrics == null
+                                                ? new SpeechMetric(
+                                                        session, null, null, null, null, null)
+                                                : new SpeechMetric(
+                                                        session,
+                                                        metrics.fillerPerMin(),
+                                                        metrics.longPauseCount(),
+                                                        metrics.speedDeviationPct(),
+                                                        metrics.trailingOffRatio(),
+                                                        metrics.pitchRangeSt());
+                                metric.recordGazeRatio(gazeRatio);
+                                speechMetrics.save(metric);
                             }
                             session.complete(headline, summary);
                             return Outcome.SAVED;
@@ -378,7 +404,8 @@ public class AiResultService {
     }
 
     // 합친 mp4는 면접마다 하나다. 화상 면접이 아니거나 이미 READY이면 버린다.
-    // MERGING 행이 없는 면접(V10 이전에 끝남)은 READY 행을 새로 만든다
+    // MERGING 행이 없는 면접(V10 이전에 끝남)은 READY 행을 새로 만든다.
+    // 영상 0초 시각(recordingStartedAt)은 READY로 바꿀 때 함께 저장하고, 이어 붙여 합쳤으면 null이다
     private Outcome recordingMerged(long sessionId, AiResultMessage message) {
         String objectKey = required(message.objectKey(), "objectKey");
         if (!objectKey.equals(Recording.sessionVideoKey(sessionId))) {
@@ -393,13 +420,15 @@ public class AiResultService {
                     }
                     Recording recording = recordings.findByObjectKey(objectKey).orElse(null);
                     if (recording == null) {
-                        recordings.save(Recording.mergedSessionVideo(session));
+                        recordings.save(
+                                Recording.mergedSessionVideo(
+                                        session, message.recordingStartedAt()));
                         return Outcome.SAVED;
                     }
                     if (recording.getStatus() == RecordingStatus.READY) {
                         return Outcome.DISCARDED;
                     }
-                    recording.markMerged();
+                    recording.markMerged(message.recordingStartedAt());
                     return Outcome.SAVED;
                 });
     }
@@ -419,6 +448,32 @@ public class AiResultService {
                             .filter(Recording::markMergeFailed)
                             .map(recording -> Outcome.SAVED)
                             .orElse(Outcome.DISCARDED);
+                });
+    }
+
+    // 에이전트가 배정을 거절했다(AI 명세 1.4). 질문을 내기 전인 면접만 방을 닫고 START_FAILED로 바꾼다.
+    // 다시 시작(5.4)하기 전에 보낸 거절이 늦게 오면 새 시도를 실패시키지 않게 버린다.
+    // 방은 행을 잠근 채 닫는다. 커밋 뒤에 닫으면 그 사이 다시 시작해 연 방을 지울 수 있다
+    private Outcome assignmentRejected(long sessionId, AiResultMessage message) {
+        String reason = required(message.reason(), "reason");
+        if (!REJECT_REASONS.contains(reason)) {
+            throw new InvalidAiResultException("배정 거절 이유가 아니다: " + reason);
+        }
+        OffsetDateTime occurredAt = required(message.occurredAt(), "occurredAt");
+        LOG.warn("면접방 배정 거절: session={} reason={}", sessionId, reason);
+        return transactions.execute(
+                status -> {
+                    InterviewSession session = lockInProgress(sessionId);
+                    if (session == null
+                            || occurredAt.isBefore(session.getStartedAt())
+                            || questions
+                                    .findFirstBySessionIdOrderBySeqDesc(sessionId)
+                                    .isPresent()) {
+                        return Outcome.DISCARDED;
+                    }
+                    session.failStart();
+                    rooms.close(sessionId);
+                    return Outcome.SAVED;
                 });
     }
 
@@ -531,6 +586,41 @@ public class AiResultService {
             throw new InvalidAiResultException("seq는 1~5다: " + seq);
         }
         return seq;
+    }
+
+    // 다시보기 타임라인용 값(AI 명세 3장 trailingOffAtMs·6.6 impressions)이 범위를 벗어나면 그 값만 버리고 답변은 저장한다.
+    // 저장만 하고 채점·결과에 쓰지 않는 값이라 답변을 실패 목록으로 보낼 이유가 없다
+    private static AnswerSpeech validTimeline(AnswerSpeech speech, long sessionId, int seq) {
+        if (speech == null) {
+            return null;
+        }
+        AnswerSpeech valid = speech.withValidTimeline();
+        if (valid != speech) {
+            LOG.warn("answer.completed 타임라인 값이 범위를 벗어나 버린다: session={} seq={}", sessionId, seq);
+        }
+        return valid;
+    }
+
+    // 끊긴 구간이 0 ≤ startMs ≤ endMs · 시각 순이 아니면 구간만 버린다. 답변은 저장하고 채점은 끊긴 구간 없이 한다(AI 명세 6.2)
+    private static List<SttGap> validSttGaps(List<SttGap> gaps, long sessionId, int seq) {
+        if (gaps == null) {
+            return null;
+        }
+        boolean valid =
+                gaps.size() <= MAX_TOKEN_COUNT
+                        && gaps.stream()
+                                .allMatch(
+                                        g ->
+                                                g != null
+                                                        && g.startMs() >= 0
+                                                        && g.startMs() <= g.endMs())
+                        && IntStream.range(1, gaps.size())
+                                .allMatch(i -> gaps.get(i - 1).startMs() <= gaps.get(i).startMs());
+        if (!valid) {
+            LOG.warn("answer.completed sttGaps 형식이 맞지 않아 버린다: session={} seq={}", sessionId, seq);
+            return null;
+        }
+        return gaps.isEmpty() ? null : gaps;
     }
 
     private static AiResultMessage parse(String raw) {

@@ -7,10 +7,13 @@ from typing import Any, cast
 import pytest
 from redis import Redis
 
+from app.common.answer import SttGap
 from app.common.gms import GmsBadOutputError, GmsResult, GmsUnavailableError
 from app.common.results import RESULT_QUEUE_KEY, ResultPublisher, ResultPublishError
+from app.common.session import Persona
 from app.common.settings import load_settings
-from app.interview.result.feedback import gms_feedback_chat
+from app.interview.result import timeline
+from app.interview.result.feedback import feedback_system, gms_feedback_chat
 from app.interview.result.job import (
     ANALYSIS_TIMEOUT_SECONDS,
     EvaluateJobHandler,
@@ -18,9 +21,12 @@ from app.interview.result.job import (
     evaluate_answer_input,
     register_evaluate_handler,
 )
+from app.interview.result.timeline import Metric
+from app.interview.result.timeline_feedback import DEFAULT_TEXTS
 from app.interview.scoring.job import answer_speech, gms_score_chat
 from app.interview.scoring.judge import Criterion
 from app.interview.speech import aggregate_speech_metrics
+from app.interview.talent import criteria_names
 from app.worker.dispatch import Dispatcher, DispatchResult
 from app.worker.main import lazy_gms_client
 from app.worker.messages import EvaluateJob, parse_job
@@ -78,14 +84,19 @@ def answer(answer_id: int, seq: int, stored: Mapping[str, Any] | None) -> dict[s
     }
 
 
-def job(*answers: dict[str, Any], mode: str = "VIDEO") -> EvaluateJob:
+def job(
+    *answers: dict[str, Any],
+    mode: str = "VIDEO",
+    items: list[dict[str, str]] | None = None,
+) -> EvaluateJob:
     raw: dict[str, Any] = {
         "jobType": "EVALUATE",
         "jobId": "8f0c2b9e-3f7a-4c1d-9a8e-2b5d7c0e1f34",
         "sessionId": 55,
         "requestedAt": "2026-10-22T14:03:13+09:00",
         "mode": mode,
-        "coverLetter": "저는 조회 응답 시간을 40% 줄였습니다.",
+        "coverLetterItems": items
+        or [{"question": "지원 동기", "answer": "저는 조회 응답 시간을 40% 줄였습니다."}],
         "claims": [{"id": "c1", "text": "응답 시간 40% 단축", "type": "NUMBER", "sentenceNo": 1}],
         "answers": list(answers)
         or [answer(903, 1, evaluation()), answer(904, 2, evaluation(speech=SPEECH_2))],
@@ -103,7 +114,13 @@ REQUESTED = JOB.requested_at.timestamp()
 def feedback_reply(job: EvaluateJob = JOB) -> dict[str, Any]:
     return {
         "answers": [
-            {"seq": a.seq, "goodPoint": f"잘한 점 {a.seq}", "improvePoint": f"고칠 점 {a.seq}"}
+            {
+                "seq": a.seq,
+                "shownCriteria": [],
+                "goodPoint": f"잘한 점 {a.seq}",
+                # 드러난 기준이 없으면 개선할 점에 그 면접관의 기준 이름이 있어야 한다(AI 명세 4장)
+                "improvePoint": f"고칠 점 {a.seq}: {min(criteria_names(job.persona))}",
+            }
             for a in job.answers
         ],
         "criteria": {c.value: f"{c.value} 코멘트" for c in Criterion},
@@ -123,7 +140,7 @@ class FakeChat:
         if isinstance(item, Exception):
             raise item
         model = "gpt-feedback" if "summary" in item else "gpt-judge"
-        return GmsResult(dict(item), None, model)
+        return GmsResult(dict(item), model)
 
 
 def make(
@@ -206,6 +223,23 @@ def test_scored_answer_is_not_scored_again() -> None:
     assert all("자기소개서" in call[1]["content"] for call in score.calls)
 
 
+def test_cover_letter_judge_gets_every_item_in_order() -> None:
+    """AI 명세 4장: 자소서 원문은 문항마다 질문 줄 다음 답변을 두고 빈 줄로 잇는다."""
+    target = job(
+        items=[
+            {"question": "지원 동기", "answer": "저는 조회 응답 시간을 40% 줄였습니다."},
+            {"question": "협업 경험", "answer": "팀원 4명과 장애 대응 절차를 정리했습니다."},
+        ]
+    )
+    _, score, _ = run(target)
+
+    prompt = score.calls[0][1]["content"]
+    assert (
+        "[자기소개서]\n지원 동기\n저는 조회 응답 시간을 40% 줄였습니다.\n\n"
+        "협업 경험\n팀원 4명과 장애 대응 절차를 정리했습니다.\n"
+    ) in prompt
+
+
 def test_unscored_answer_is_scored_before_cover_letter() -> None:
     target = job(answer(903, 1, evaluation()), answer(904, 2, None))
     messages, score, _ = run(target, FakeChat(GOOD, COVER_LETTER, COVER_LETTER))
@@ -213,7 +247,14 @@ def test_unscored_answer_is_scored_before_cover_letter() -> None:
     assert "자기소개서" not in score.calls[0][1]["content"]
     rescored = messages[-1]["answers"][1]["evaluation"]
     assert rescored["criteria"]["LOGIC"]["score"] == 90
-    assert rescored["promptVersion"] == "score-answer-v1"
+    assert rescored["promptVersion"] == "score-answer-v2"
+
+
+# 기준: AI 명세 4장 WRITING_FEEDBACK(결과 생성은 작업의 면접관 기준으로 세부 피드백을 작성)
+@pytest.mark.parametrize("persona", list(Persona))
+def test_feedback_is_written_with_job_persona(persona: Persona) -> None:
+    _, _, written = run(replace(JOB, persona=persona))
+    assert written.calls[0][0]["content"] == feedback_system(persona)
 
 
 def test_stored_speech_is_aggregated_as_judged() -> None:
@@ -277,6 +318,14 @@ def test_valid_stored_evaluation_passes_check() -> None:
     check_stored(evaluation(speech={**SPEECH_1, "trailingOffRatio": None}))
 
 
+def test_stored_probability_evaluation_passes_check() -> None:
+    """채점 방식을 FIXED로 변경한 뒤에도 확률 기대값으로 저장된 이전 답변을 그대로 사용한다."""
+    stored = evaluation(score=86)
+    for item in stored["criteria"].values():
+        item["scoreMethod"] = "PROBABILITY"
+    check_stored(stored)
+
+
 def failed(messages: list[dict[str, Any]]) -> str:
     assert messages[-1]["type"] == "evaluation.failed"
     return cast(str, messages[-1]["reason"])
@@ -335,7 +384,7 @@ def test_missing_gms_settings_publishes_internal_error(caplog: pytest.LogCapture
 def test_failure_log_records_versions(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.ERROR):
         run(score=FakeChat(COVER_LETTER, GmsUnavailableError("503")))
-    assert "prompt=score-answer-v1,evaluate-cover-letter-v1,evaluate-feedback-v2" in caplog.text
+    assert "prompt=score-answer-v2,evaluate-cover-letter-v1,evaluate-feedback-v7" in caplog.text
     assert "model=gpt-judge,gpt-score" in caplog.text
     assert not caplog.records[-1].exc_info
 
@@ -376,7 +425,99 @@ def test_registered_as_evaluate_handler() -> None:
     assert pushed(redis)[-1]["type"] == "evaluation.completed"
 
 
+def timeline_answer(answer_id: int, seq: int) -> dict[str, Any]:
+    """30~35초에 자신감이 크게 떨어진 60초 답변(AI 명세 4장 다시보기 타임라인 입력)."""
+    items = [
+        {
+            "atMs": s * 1000,
+            "face": 0.9,
+            **{key: 60.0 for key in ("stability", "expression", "emotion", "likeability")},
+            "confidence": 10.0 if 30 <= s <= 35 else 60.0,
+            "trust": 60.0,
+        }
+        for s in range(60)
+    ]
+    item = answer(answer_id, seq, evaluation())
+    item["timeline"] = {
+        "trailingOffAtMs": None,
+        "impressions": {"promptVersion": "impression-v1", "modelVersion": "jev", "items": items},
+    }
+    return item
+
+
+TIMELINE_REPLY = {
+    "checkpoints": [
+        {"id": "c1", "reasons": [{"metric": "CONFIDENCE", "text": "고개를 들고 말해 보세요."}]}
+    ]
+}
+
+
+def test_video_answer_evaluation_has_timeline_with_gms_texts() -> None:
+    """다시보기 타임라인은 결과 생성의 피드백 단계에서 함께 만든다(AI 명세 4장)."""
+    target = job(timeline_answer(903, 1))
+    written = FakeChat(feedback_reply(target), TIMELINE_REPLY)
+
+    messages, _, _ = run(target, written=written)
+
+    timeline = messages[-1]["answers"][0]["evaluation"]["timeline"]
+    assert len(timeline["points"]) == 60
+    [checkpoint] = timeline["checkpoints"]
+    assert 30_000 <= checkpoint["atMs"] <= 35_000
+    assert checkpoint["reasons"] == [
+        {"metric": "CONFIDENCE", "count": None, "text": "고개를 들고 말해 보세요."}
+    ]
+    assert len(written.calls) == 2
+
+
+def test_timeline_text_failure_does_not_fail_result() -> None:
+    target = job(timeline_answer(903, 1))
+    written = FakeChat(feedback_reply(target), GmsUnavailableError("503"))
+
+    messages, _, _ = run(target, written=written)
+
+    assert messages[-1]["type"] == "evaluation.completed"
+    [checkpoint] = messages[-1]["answers"][0]["evaluation"]["timeline"]["checkpoints"]
+    assert checkpoint["reasons"][0]["text"] == DEFAULT_TEXTS[Metric.CONFIDENCE]
+
+
+def test_chat_answer_evaluation_has_no_timeline() -> None:
+    target = job(answer(903, 1, evaluation(speech=None)), mode="CHAT")
+
+    messages, _, _ = run(target)
+
+    assert "timeline" not in messages[-1]["answers"][0]["evaluation"]
+
+
 def test_answers_keep_job_order() -> None:
     target = replace(JOB, answers=tuple(reversed(JOB.answers)))
     completed = run(target)[0][-1]
     assert [a["answerId"] for a in completed["answers"]] == [904, 903]
+
+
+def test_stt_gaps_reach_rescoring_feedback_and_timeline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """AI 명세 4장: 결과 생성도 답변마다 sttGaps를 수신해 재채점·피드백·타임라인에 반영한다."""
+    item = answer(903, 1, None)
+    item["tokens"] = [
+        {"text": "캐시를", "startMs": 0, "endMs": 500},
+        {"text": " 도입한", "startMs": 9_500, "endMs": 10_000},
+    ]
+    item["sttGaps"] = [{"startMs": 800, "endMs": 9_000}]
+    target = job(item)
+    seen: list[Any] = []
+    original = timeline.build_timelines
+
+    def recorded(answers: Any) -> Any:
+        seen.extend(answers)
+        return original(answers)
+
+    monkeypatch.setattr("app.interview.result.job.build_timelines", recorded)
+    score = FakeChat(GOOD, COVER_LETTER)
+    written = FakeChat(feedback_reply(target))
+
+    messages, score, written = run(target, score, written)
+
+    rescored = messages[-1]["answers"][0]["evaluation"]
+    assert rescored["speech"]["longPauseCount"] == 0
+    assert "[음성 인식이 끊긴 구간(답변 시작 기준)]" in score.calls[0][1]["content"]
+    assert "[음성 인식이 끊긴 구간 1(답변 시작 기준)]" in written.calls[0][1]["content"]
+    assert [a.stt_gaps for a in seen] == [(SttGap(800, 9_000),)]

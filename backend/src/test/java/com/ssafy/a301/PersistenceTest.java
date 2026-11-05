@@ -20,10 +20,13 @@ import com.ssafy.a301.interview.domain.SessionScore;
 import com.ssafy.a301.interview.domain.SpeechMetric;
 import com.ssafy.a301.interview.repository.InterviewPlanRepository;
 import com.ssafy.a301.practice.domain.PracticeLog;
+import com.ssafy.a301.user.domain.SocialProvider;
 import com.ssafy.a301.user.domain.TermsType;
 import com.ssafy.a301.user.domain.User;
 import com.ssafy.a301.user.domain.UserAgreement;
+import com.ssafy.a301.user.domain.UserSocialAccount;
 import com.ssafy.a301.user.repository.UserRepository;
+import com.ssafy.a301.user.repository.UserSocialAccountRepository;
 import jakarta.persistence.EntityManager;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -31,6 +34,8 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.transaction.annotation.Transactional;
@@ -47,13 +52,14 @@ class PersistenceTest {
     @Autowired private EntityManager em;
     @Autowired private InterviewPlanRepository plans;
     @Autowired private UserRepository users;
+    @Autowired private UserSocialAccountRepository socialAccounts;
 
     @Test
     void savesAndReadsAllEntities() {
         User user = new User("db@ssafy.com", "hash", "면접왕");
         em.persist(user);
         em.persist(new UserAgreement(user, TermsType.RECORDING, "1.0"));
-        Application application = new Application(user, "○○전자", "백엔드 개발자", "저는…");
+        Application application = new Application(user, "○○전자", "백엔드 개발자");
         em.persist(application);
 
         InterviewSession session =
@@ -107,6 +113,38 @@ class PersistenceTest {
     }
 
     @Test
+    void socialAccountIsUniqueOnlyWhileNotWithdrawn() {
+        User left = User.social("social@ssafy.com", "a");
+        em.persist(left);
+        em.persist(new UserSocialAccount(left, SocialProvider.KAKAO, "12345"));
+        left.withdraw(OffsetDateTime.now());
+        assertThat(socialAccounts.withdrawAll(left.getId(), OffsetDateTime.now())).isEqualTo(1);
+        em.flush();
+        em.clear();
+        assertThat(socialAccounts.findActive(SocialProvider.KAKAO, "12345")).isEmpty();
+
+        User again = User.social("social@ssafy.com", "b");
+        em.persist(again);
+        em.persist(new UserSocialAccount(again, SocialProvider.KAKAO, "12345"));
+        em.flush();
+        assertThat(socialAccounts.findActive(SocialProvider.KAKAO, "12345"))
+                .get()
+                .extracting(account -> account.getUser().getId())
+                .isEqualTo(again.getId());
+        assertThat(socialAccounts.findActiveProvider(again.getId())).contains(SocialProvider.KAKAO);
+        assertThat(users.findById(again.getId()).orElseThrow().hasPassword()).isFalse();
+
+        User other = User.social("other@ssafy.com", "c");
+        em.persist(other);
+        assertThatThrownBy(
+                        () ->
+                                em.persist(
+                                        new UserSocialAccount(
+                                                other, SocialProvider.KAKAO, "12345")))
+                .hasMessageContaining("uk_user_social_accounts_active");
+    }
+
+    @Test
     void mixedCaseEmailSavedBeforeNormalizationIsFoundByLowercase() {
         // 소문자로 저장하기 전에 들어온 데이터. 가입 전 확인(existsActiveByEmail)이 대소문자를 무시하고 찾아 중복 가입을 막는다
         em.createNativeQuery(
@@ -133,7 +171,7 @@ class PersistenceTest {
     void questionHasOneAnswer() {
         User user = new User("ans@ssafy.com", "hash", "a");
         em.persist(user);
-        Application application = new Application(user, "회사", "직무", "자소서");
+        Application application = new Application(user, "회사", "직무");
         em.persist(application);
         InterviewSession session =
                 new InterviewSession(user, application, Persona.COFFEE_CHAT, InterviewMode.CHAT);
@@ -145,6 +183,26 @@ class PersistenceTest {
 
         assertThatThrownBy(() -> em.persist(new Answer(question, InputType.TEXT, "답2")))
                 .hasMessageContaining("uk_answers_question");
+    }
+
+    // 기준: API 명세 4.1(문항 1~5개). 문항 순서는 1~5만, 한 지원서 안에서 겹치지 않는다
+    // 제약 위반 뒤에는 트랜잭션이 끝나므로 0과 6을 각각의 테스트로 확인한다
+    @ParameterizedTest
+    @ValueSource(ints = {0, 6})
+    void coverLetterItemOrderIsOneToFive(int itemOrder) {
+        Application application = newApplication("item-order-" + itemOrder + "@ssafy.com");
+
+        assertThatThrownBy(() -> insertCoverLetterItem(application.getId(), itemOrder))
+                .hasMessageContaining("ck_cover_letter_items_item_order");
+    }
+
+    @Test
+    void coverLetterItemOrderIsUniquePerApplication() {
+        Application application = newApplication("item-unique@ssafy.com");
+        insertCoverLetterItem(application.getId(), 1);
+
+        assertThatThrownBy(() -> insertCoverLetterItem(application.getId(), 1))
+                .hasMessageContaining("uk_cover_letter_items_application_order");
     }
 
     @Test
@@ -221,10 +279,28 @@ class PersistenceTest {
         assertThat(em.find(Answer.class, answer.getId()).getTokens()).isNull();
     }
 
+    private Application newApplication(String email) {
+        User user = new User(email, "hash", "a");
+        em.persist(user);
+        Application application = new Application(user, "회사", "직무");
+        em.persist(application);
+        em.flush();
+        return application;
+    }
+
+    private void insertCoverLetterItem(long applicationId, int itemOrder) {
+        em.createNativeQuery(
+                        "INSERT INTO cover_letter_items (application_id, item_order, question,"
+                                + " answer) VALUES (?1, ?2, '문항', '답변')")
+                .setParameter(1, applicationId)
+                .setParameter(2, itemOrder)
+                .executeUpdate();
+    }
+
     private InterviewSession newSession(String email, InterviewMode mode) {
         User user = new User(email, "hash", "a");
         em.persist(user);
-        Application application = new Application(user, "회사", "직무", "자소서");
+        Application application = new Application(user, "회사", "직무");
         em.persist(application);
         InterviewSession session = new InterviewSession(user, application, Persona.DEVIL, mode);
         em.persist(session);

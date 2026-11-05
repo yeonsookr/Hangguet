@@ -17,17 +17,27 @@ export const PASSWORD_RULES = [
 
 export const PASSWORD_MAX = 64;
 
-/** 필수 약관 3개. 서버는 셋 모두 받아야 가입시킨다(AGREEMENT_REQUIRED). */
+/**
+ * 필수 약관 3개. 서버는 셋 모두 받아야 가입시킨다(AGREEMENT_REQUIRED).
+ * version은 화면에 보여 준 약관 버전이다. 약관 본문(lib/legal/documents.ts)을 고치면 그 약관만 올린다.
+ */
 export const TERMS = [
-  { type: "TERMS", label: "[필수] 이용약관" },
-  { type: "PRIVACY", label: "[필수] 개인정보 수집 · 이용" },
-  { type: "RECORDING", label: "[필수] 면접 녹화 · 음성 이용" },
+  { type: "TERMS", label: "[필수] 이용약관", version: "1.0" },
+  { type: "PRIVACY", label: "[필수] 개인정보 수집 · 이용", version: "1.0" },
+  // 1.1: 인상 분석용 카메라 사진 추가(2026-11-02)
+  { type: "RECORDING", label: "[필수] 면접 녹화 · 음성 이용", version: "1.1" },
 ] as const;
 
 export type TermsType = (typeof TERMS)[number]["type"];
 
-/** 화면에 보여 준 약관 버전. 약관 본문이 확정되면 함께 바꾼다. */
-export const TERMS_VERSION = "1.0";
+/**
+ * 만 14세 이상 확인(「개인정보 보호법」 제22조의2 · 사용자 결정 2026-10-30).
+ * 1.2는 약관 3개만 받으므로 서버에 보내지 않고 화면에서만 확인한다.
+ */
+export const AGE_CHECK = { type: "AGE", label: "[필수] 만 14세 이상입니다" } as const;
+
+/** 가입 화면의 동의 줄: 만 14세 확인 → 약관 3개 */
+export const AGREEMENT_ITEMS = [AGE_CHECK, ...TERMS] as const;
 
 export const loginSchema = z.object({
   email: emailSchema,
@@ -55,12 +65,24 @@ export const signupSchema = z
         "8~64자, 영문과 숫자를 모두 포함해야 합니다.",
       ),
     passwordConfirm: z.string().min(1, "비밀번호를 한 번 더 입력해 주세요."),
-    agreements: z.object({ TERMS: agreed, PRIVACY: agreed, RECORDING: agreed }),
+    agreements: z.object({ AGE: agreed, TERMS: agreed, PRIVACY: agreed, RECORDING: agreed }),
   })
   .refine((values) => values.password === values.passwordConfirm, {
     path: ["passwordConfirm"],
     message: "비밀번호가 일치하지 않아요.",
   });
 
+/**
+ * S01-3 카카오 가입 약관 동의. 1.7은 약관 3개만 받고, 만 14세 확인은 이메일 가입(1.2)과 같이 화면에서만 확인한다.
+ * 기준: 웹 Swagger 1.7(agreements 3개) · 사용자 결정(2026-10-30: 가입 화면에 만 14세 이상 확인)
+ */
+export const socialSignupSchema = z.object({
+  AGE: agreed,
+  TERMS: agreed,
+  PRIVACY: agreed,
+  RECORDING: agreed,
+});
+
 export type LoginValues = z.infer<typeof loginSchema>;
+export type SocialSignupValues = z.infer<typeof socialSignupSchema>;
 export type SignupValues = z.infer<typeof signupSchema>;

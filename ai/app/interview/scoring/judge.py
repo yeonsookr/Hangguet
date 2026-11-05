@@ -1,23 +1,17 @@
 """평가 항목별 판정과 점수 계산 방식을 검증한다(AI 명세 3장·5장)."""
 
-import json
-import logging
-import math
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from app.common.gms import GmsResult, TokenLogprob
+from app.common.answer import SttGap
+from app.common.gms import GmsResult
 from app.common.versions import REGISTRY, VersionKind
-from app.interview.scoring.score import LEVEL_SCORES, ScoreMethod, expected_score, fixed_score
+from app.interview.scoring.score import LEVEL_SCORES, ScoreMethod, fixed_score
 from app.interview.speech import LONG_PAUSE_MS
 
-log = logging.getLogger(__name__)
-PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "score-answer-v1")
-# 세 단계와 공백이 포함된 후보를 함께 수신하기 위한 상위 확률 개수다.
-TOP_LOGPROBS = 5
+PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "score-answer-v2")
 SPEECH_LABELS = {
     "fillerCount": "군말 수",
     "longPauseCount": f"문장 중간 {LONG_PAUSE_MS / 1000:g}초 이상 멈춤 수",
@@ -25,13 +19,6 @@ SPEECH_LABELS = {
     "trailingOffRatio": "말끝 흐림 비율(%)",
     "pitchRangeSt": "억양 폭(반음)",
 }
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S)
-_DECODER = json.JSONDecoder()
-# 한 글자의 UTF-8 바이트가 여러 토큰으로 나뉘면 GMS는 각 토큰을 \xNN 표기로 전달한다.
-# \x는 JSON 문자열에서 허용되지 않는 이스케이프라 이어 붙이면 해석에 실패하므로,
-# 토큰 전체가 이 표기일 때만 위치가 유지되도록 같은 길이의 글자로 치환한다.
-_BYTE_TOKEN = re.compile(r"\s*(?:\\x[0-9a-fA-F]{2})+")
-_BYTE_ESCAPE = re.compile(r"\\x[0-9a-fA-F]{2}")
 
 
 class Criterion(StrEnum):
@@ -49,7 +36,6 @@ class StructureBrokenError(ValueError):
 class Judgement:
     level: int
     reason: str
-    probs: Mapping[int, float] | None
 
 
 _SYSTEM = (
@@ -67,11 +53,33 @@ _SYSTEM = (
 )
 
 
+# 끊긴 구간이 있는 답변에만 추가한다.
+# 지침에 항상 포함하면 끊김이 없는 답변의 판정 이유에도 끊김 여부를 언급했다(GMS 실측)
+GAP_NOTE = (
+    "이 구간의 말은 답변 글에 없다. "
+    "지원자가 일으킨 것이 아니므로 그 앞뒤의 말 중단·반복을 감점 근거로 삼지 않는다."
+)
+
+
+def gap_lines(gaps: Sequence[SttGap]) -> str:
+    """음성 인식이 끊긴 구간을 답변 시작 기준 초로 표시한다."""
+    return "\n".join(f"- {gap.start_ms / 1000:.1f}~{gap.end_ms / 1000:.1f}초" for gap in gaps)
+
+
 def build_judge_messages(
-    question: str, criteria: str, content: str, speech: Mapping[str, object] | None
+    question: str,
+    criteria: str,
+    content: str,
+    speech: Mapping[str, object] | None,
+    gaps: Sequence[SttGap] = (),
 ) -> list[dict[str, str]]:
-    """값이 있는 판정용 지표만 포함하고 발화 시간은 제외한다."""
+    """값이 있는 판정용 지표만 포함하고 발화 시간은 제외한다.
+
+    STT가 끊긴 구간이 있으면 그 위치를 함께 전달한다(AI 명세 3장 판정 입력).
+    """
     parts = [f"[질문]\n{question}", f"[채점 기준]\n{criteria}", f"[답변]\n{content}"]
+    if gaps:
+        parts.append(f"[음성 인식이 끊긴 구간(답변 시작 기준)]\n{gap_lines(gaps)}\n{GAP_NOTE}")
     metrics = [
         f"- {label}: {speech[key]}"
         for key, label in SPEECH_LABELS.items()
@@ -98,103 +106,27 @@ def parse_item(content: Mapping[str, Any], criterion: Criterion) -> tuple[int, s
     return level, reason.strip()
 
 
-def _field_position(text: str, start: int, field: str) -> int | None:
-    """JSON 객체에서 해당 필드 값의 시작 위치를 반환한다."""
-    pos = start
-    while text[pos].isspace():
-        pos += 1
-    if text[pos] != "{":
-        return None
-    pos += 1
-    found = None
-    while True:
-        while text[pos].isspace():
-            pos += 1
-        if text[pos] == "}":
-            return found
-        key, pos = _DECODER.raw_decode(text, pos)
-        while text[pos].isspace():
-            pos += 1
-        if text[pos] != ":":
-            return None
-        pos += 1
-        while text[pos].isspace():
-            pos += 1
-        if key == field:
-            found = pos
-        _, pos = _DECODER.raw_decode(text, pos)
-        while text[pos].isspace():
-            pos += 1
-        if text[pos] == "}":
-            return found
-        if text[pos] != ",":
-            return None
-        pos += 1
-
-
-def _plain(token: str) -> str:
-    if not _BYTE_TOKEN.fullmatch(token):
-        return token
-    return _BYTE_ESCAPE.sub(lambda match: "_" * len(match[0]), token)
-
-
-def level_probs(
-    tokens: Sequence[TokenLogprob] | None, criterion: Criterion
-) -> dict[int, float] | None:
-    if not tokens:
-        return None
-    raw = "".join(_plain(token.token) for token in tokens)
-    # GMS가 제거하는 사고 과정 블록을 공백으로 치환해 원본 토큰 위치를 유지한다.
-    text = _THINK_BLOCK.sub(lambda match: " " * len(match[0]), raw)
-    try:
-        item = _field_position(text, 0, criterion.value)
-        pos = _field_position(text, item, "level") if item is not None else None
-    except (ValueError, IndexError):
-        return None
-    if pos is None:
-        return None
-    offset = 0
-    for token in tokens:
-        if offset <= pos < offset + len(token.token):
-            # 구두점이 포함된 토큰의 확률은 단계 단독의 확률로 사용할 수 없다.
-            if token.token.strip() not in {str(level) for level in LEVEL_SCORES}:
-                return None
-            probs: dict[int, float] = {}
-            for candidate, logprob in token.top.items():
-                if candidate.strip() not in {str(level) for level in LEVEL_SCORES}:
-                    continue
-                if not math.isfinite(logprob) or logprob > 0:
-                    return None
-                level = int(candidate.strip())
-                probs[level] = probs.get(level, 0.0) + math.exp(logprob)
-            return probs if sum(probs.values()) > 0 else None
-        offset += len(token.token)
-    return None
-
-
 def parse_judgement(result: GmsResult) -> dict[Criterion, Judgement]:
     judged = {}
     for criterion in Criterion:
         level, reason = parse_item(result.content, criterion)
-        judged[criterion] = Judgement(level, reason, level_probs(result.token_logprobs, criterion))
+        judged[criterion] = Judgement(level, reason)
     return judged
 
 
-def score_judgement(criterion: Criterion, judgement: Judgement) -> dict[str, Any]:
-    if judgement.probs is None:
-        log.warning("판정 확률 없음, FIXED로 계산한다 criterion=%s", criterion)
-        score, method = fixed_score(judgement.level), ScoreMethod.FIXED
-    else:
-        score, method = expected_score(judgement.probs), ScoreMethod.PROBABILITY
+def score_judgement(judgement: Judgement) -> dict[str, Any]:
+    """판정 단계의 고정 점수(FIXED)로 항목 점수를 계산한다.
+
+    GMS 모델(gpt-5.6-terra)이 logprobs를 지원하지 않아 단계 확률을 수신할 수 없으므로
+    확률 기대값(PROBABILITY)은 계산하지 않는다(AI 명세 3장).
+    """
     return {
         "level": judgement.level,
-        "score": score,
-        "scoreMethod": method.value,
+        "score": fixed_score(judgement.level),
+        "scoreMethod": ScoreMethod.FIXED.value,
         "reason": judgement.reason,
     }
 
 
 def score_judgements(judged: Mapping[Criterion, Judgement]) -> dict[str, dict[str, Any]]:
-    return {
-        criterion.value: score_judgement(criterion, judged[criterion]) for criterion in Criterion
-    }
+    return {criterion.value: score_judgement(judged[criterion]) for criterion in Criterion}

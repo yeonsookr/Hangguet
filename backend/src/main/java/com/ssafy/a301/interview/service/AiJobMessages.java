@@ -4,10 +4,10 @@ import com.ssafy.a301.application.domain.Application;
 import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.interview.domain.AiJob;
 import com.ssafy.a301.interview.domain.Answer;
+import com.ssafy.a301.interview.domain.AnswerSpeech;
 import com.ssafy.a301.interview.domain.InterviewPlan;
 import com.ssafy.a301.interview.domain.InterviewQuestion;
 import com.ssafy.a301.interview.domain.InterviewSession;
-import com.ssafy.a301.interview.domain.PlanQuestion;
 import com.ssafy.a301.interview.domain.Recording;
 import com.ssafy.a301.interview.domain.SessionStatus;
 import com.ssafy.a301.interview.repository.AnswerRepository;
@@ -54,7 +54,7 @@ public class AiJobMessages {
                         .atZoneSameInstant(KoreaTime.ZONE)
                         .format(DateTimeFormatter.ISO_OFFSET_DATE_TIME));
         switch (job.getJobType()) {
-            case PLAN -> putPlan(message, session.getApplication());
+            case PLAN -> putPlan(message, session);
             case SCORE_ANSWER -> putScoreAnswer(message, job, session);
             case EVALUATE -> putEvaluate(message, job, session);
             case MERGE_RECORDING -> putMergeRecording(message, session);
@@ -64,26 +64,50 @@ public class AiJobMessages {
     }
 
     // AI 명세 2장
-    private static void putPlan(Map<String, Object> message, Application application) {
+    private static void putPlan(Map<String, Object> message, InterviewSession session) {
+        Application application = session.getApplication();
         message.put("companyName", application.getCompanyName());
         message.put("jobTitle", application.getJobTitle());
-        message.put("coverLetter", application.getCoverLetter());
+        message.put("coverLetterItems", coverLetterItems(application));
+        message.put("persona", session.getPersona().name());
+        // 회사를 찾지 못했거나 카드가 없으면 넣지 않는다(AI 명세 8장)
+        if (session.getCompanyCard() != null) {
+            message.put("companyCard", session.getCompanyCard().getCard());
+        }
+        // 그룹 면접만 보낸다. 없으면 AI가 5개를 만든다(개인 면접은 지금과 같다)
+        if (session.isGroup()) {
+            message.put("questionCount", InterviewPlan.GROUP_QUESTION_COUNT);
+        }
+    }
+
+    // 자기소개서 문항을 순서대로(AI 명세 2장 · 4장)
+    private static List<Map<String, Object>> coverLetterItems(Application application) {
+        return application.getCoverLetterItems().stream()
+                .map(
+                        item -> {
+                            Map<String, Object> entry = new LinkedHashMap<>();
+                            entry.put("question", item.getQuestion());
+                            entry.put("answer", item.getAnswer());
+                            return entry;
+                        })
+                .toList();
     }
 
     // AI 명세 3장
     private void putScoreAnswer(Map<String, Object> message, AiJob job, InterviewSession session) {
         Answer answer = answers.findById(job.getAnswerId()).orElseThrow(() -> missing(job, "답변"));
-        InterviewPlan plan = plan(job);
         message.put("answerId", answer.getId());
         message.put("mode", session.getMode().name());
-        message.putAll(answerContent(answer, plan));
+        message.put("persona", session.getPersona().name());
+        message.putAll(answerContent(answer));
     }
 
     // AI 명세 4장. 답이 없는 질문은 넣지 않는다
     private void putEvaluate(Map<String, Object> message, AiJob job, InterviewSession session) {
         InterviewPlan plan = plan(job);
         message.put("mode", session.getMode().name());
-        message.put("coverLetter", session.getApplication().getCoverLetter());
+        message.put("persona", session.getPersona().name());
+        message.put("coverLetterItems", coverLetterItems(session.getApplication()));
         message.put("claims", plan.getClaims());
         List<Map<String, Object>> answered =
                 answers.findWithQuestionBySessionId(session.getId()).stream()
@@ -91,13 +115,26 @@ public class AiJobMessages {
                                 answer -> {
                                     Map<String, Object> item = new LinkedHashMap<>();
                                     item.put("answerId", answer.getId());
-                                    item.putAll(answerContent(answer, plan));
+                                    item.putAll(answerContent(answer));
+                                    putTimelineInput(item, answer);
                                     item.put("evaluation", answer.getEvaluation());
                                     return item;
                                 })
                         .toList();
         message.put("answers", answered);
         message.put("earlierSummaries", earlierSummaries(session));
+    }
+
+    // 다시보기 타임라인 입력(AI 명세 4장). 에이전트가 answers.speech에 남긴 말끝 흐림 시각 · 인상 판단. 둘 다 없으면 넣지 않는다
+    private static void putTimelineInput(Map<String, Object> item, Answer answer) {
+        AnswerSpeech speech = answer.getSpeech();
+        if (speech == null || (speech.trailingOffAtMs() == null && speech.impressions() == null)) {
+            return;
+        }
+        Map<String, Object> timeline = new LinkedHashMap<>();
+        timeline.put("trailingOffAtMs", speech.trailingOffAtMs());
+        timeline.put("impressions", speech.impressions());
+        item.put("timeline", timeline);
     }
 
     // 그날(한국 시간) 이 면접보다 먼저 시작해 결과가 나온 면접들의 summary. summary를 그날 누적 "다음에 해볼 것"으로 만든다(AI 명세 4장)
@@ -122,21 +159,24 @@ public class AiJobMessages {
         message.put("objectKey", Recording.sessionVideoKey(session.getId()));
     }
 
-    // seq·question·criteria·content와 화상이면 tokens·speech
-    private static Map<String, Object> answerContent(Answer answer, InterviewPlan plan) {
+    // seq·question·criteria·content와 화상이면 tokens·speech·sttGaps(AI 명세 3 · 4장).
+    // speech는 채점에 쓰는 지표 2개만 보낸다. sttGaps는 끊긴 적이 있을 때만 담는다.
+    // 질문 글·채점 기준은 실제로 출제한 질문 행의 값이다(꼬리질문은 플랜과 다르다, AI 명세 2.2)
+    private static Map<String, Object> answerContent(Answer answer) {
         InterviewQuestion question = answer.getQuestion();
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("seq", question.getSeq());
         content.put("question", question.getContent());
-        content.put(
-                "criteria",
-                plan.question(question.getSeq()).map(PlanQuestion::criteria).orElse(null));
+        content.put("criteria", question.getCriteria());
         content.put("content", answer.getContent());
         if (answer.getTokens() != null) {
             content.put("tokens", answer.getTokens());
         }
         if (answer.getSpeech() != null) {
-            content.put("speech", answer.getSpeech());
+            content.put("speech", answer.getSpeech().metrics());
+        }
+        if (answer.getSttGaps() != null) {
+            content.put("sttGaps", answer.getSttGaps());
         }
         return content;
     }

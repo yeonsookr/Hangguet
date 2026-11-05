@@ -53,7 +53,9 @@ public final class ResultDtos {
             @Schema(description = "억양 변화 폭(세미톤)", nullable = true, example = "6.2")
                     BigDecimal pitchRangeSt,
             @Schema(
-                            description = "말하는 동안 면접관을 바라본 시간 비율(%). 녹화 영상으로 구하므로 녹화가 없으면 null",
+                            description =
+                                    "면접 동안 면접관을 바라본 시간 비율(%). 화면이 브라우저에서 재어 면접 끝내기(5.8)로 보낸 값이고, 받지"
+                                            + " 못했으면 null",
                             nullable = true,
                             example = "71.5")
                     BigDecimal gazeRatio) {}
@@ -76,11 +78,49 @@ public final class ResultDtos {
             @Schema(description = "질문 id", example = "301") long questionId,
             @Schema(description = "질문 순서", example = "1") int seq,
             @Schema(description = "질문 내용") String question,
-            @Schema(description = "질문을 낸 일시. startedAt과의 차이(초)가 영상 속 질문 위치(마커). 1~2초 오차")
+            @Schema(
+                            description =
+                                    "질문 음성을 송출하기 시작한 일시. recordingStartedAt(null이면 startedAt)과의"
+                                            + " 차이(초)가 영상 속 질문 위치(마커)")
                     OffsetDateTime questionCreatedAt,
             @Schema(description = "답변 글. 재생 중 자막(답변 단위)", nullable = true) String answer,
             @Schema(description = "답변 제출 일시", nullable = true) OffsetDateTime answerCreatedAt,
-            @Schema(description = "질문별 3단계", nullable = true) Grade grade) {}
+            @Schema(description = "질문별 3단계", nullable = true) Grade grade,
+            @Schema(
+                            description =
+                                    "다시보기 타임라인(화상만). 그 답변 동안의 면접 흐름 곡선과 평소보다 유난히 낮은 지점."
+                                            + " 채팅 · 답하지 않은 질문 · 만들지 못한 답변은 null",
+                            nullable = true)
+                    ReplayTimeline timeline) {}
+
+    /** 6.4 다시보기 타임라인(AI 명세 4장 다시보기 타임라인). 시각은 모두 영상 위치(초) */
+    public record ReplayTimeline(
+            @Schema(description = "1초 간격 곡선") List<TimelinePoint> points,
+            @Schema(description = "평소보다 유난히 낮은 지점, 시간 순") List<TimelineCheckpoint> checkpoints) {}
+
+    public record TimelinePoint(
+            @Schema(description = "영상 위치(초)", example = "84.25") double at,
+            @Schema(description = "그 면접 평균이 0인 표준화 값. 음수면 평소보다 아쉬움", example = "-0.42")
+                    double value) {}
+
+    public record TimelineCheckpoint(
+            @Schema(description = "가장 낮은 지점(영상 위치, 초)", example = "131.25") double at,
+            @Schema(description = "낮은 구간 시작(영상 위치, 초)", example = "130.25") double start,
+            @Schema(description = "낮은 구간 끝(영상 위치, 초)", example = "135.25") double end,
+            @Schema(description = "가장 낮은 지점의 표준화 값", example = "-2.1") double value,
+            @Schema(description = "낮았던 이유. 이유마다 보완할 점") List<TimelineReason> reasons) {}
+
+    public record TimelineReason(
+            @Schema(
+                            description =
+                                    "STABILITY 안정감 · CONFIDENCE 자신감 · EXPRESSION 의사표현 · EMOTION 감정"
+                                        + " 전달 · LIKEABILITY 매력도 · TRUST 신뢰도 · TRAILING_OFF 말끝 흐림 ·"
+                                        + " FILLER 군말 · LONG_PAUSE 긴 멈춤",
+                            example = "CONFIDENCE")
+                    String metric,
+            @Schema(description = "음성 이유의 앞뒤 5초 횟수. 인상 이유면 null", nullable = true, example = "3")
+                    Integer count,
+            @Schema(description = "보완할 점", example = "고개를 들고 화면 속 면접관을 보며 말해 보세요.") String text) {}
 
     public record ReplayResponse(
             @Schema(description = "면접 id", example = "55") long id,
@@ -88,7 +128,14 @@ public final class ResultDtos {
             @Schema(description = "VIDEO면 영상, CHAT이면 대화 기록") InterviewMode mode,
             @Schema(description = "지원 회사명", example = "○○전자") String companyName,
             @Schema(description = "지원 직무", example = "백엔드 개발자") String jobTitle,
-            @Schema(description = "녹화 기준 시각(면접 시작 일시). 상단 날짜도 이 값") OffsetDateTime startedAt,
+            @Schema(description = "면접 시작 일시. 상단 날짜") OffsetDateTime startedAt,
+            @Schema(
+                            description =
+                                    "합친 영상의 0초에 해당하는 시각(녹화 합치기에 사용한 트랙 중 가장 먼저 시작한 트랙의 시작 시각). 녹화"
+                                            + " 시작 시각을 얻지 못해 트랙을 이어 붙여 합쳤거나 채팅이면 null이고, 이때 화면은"
+                                            + " startedAt을 기준으로 사용한다",
+                            nullable = true)
+                    OffsetDateTime recordingStartedAt,
             @Schema(
                             description =
                                     "녹화 영상 상태. READY 재생 가능, MERGING 녹화 합치기 중(10초마다 다시 조회), FAILED"

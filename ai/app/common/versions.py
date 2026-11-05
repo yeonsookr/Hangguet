@@ -62,15 +62,21 @@ class VersionRegistry:
 REGISTRY = VersionRegistry(
     prompts=frozenset(
         {
-            "plan-v1",
+            "plan-v5",
             "score-answer-v1",
+            "score-answer-v2",
             "evaluate-feedback-v1",
-            "evaluate-feedback-v2",
+            "evaluate-feedback-v6",
+            "evaluate-feedback-v7",
             "evaluate-cover-letter-v1",
             "reaction-v1",
+            "impression-v1",
+            "timeline-feedback-v1",
             "cover-letter-check-v1",
+            "cover-letter-check-v2",
+            "followup-v1",
         }
     ),
-    models=frozenset({"gpt-4.1-mini", "jev-1.14.0"}),
+    models=frozenset({"gpt-5.6-terra", "jev-1.14.0"}),
     rubrics=frozenset(),
 )

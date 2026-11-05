@@ -12,6 +12,8 @@ from enum import StrEnum
 MIN_SEQ = 1
 MAX_SEQ = 5
 QUESTION_COUNT = MAX_SEQ - MIN_SEQ + 1
+# AI 명세 6.1: 면접방 이름은 interview-{sessionId}다
+ROOM_NAME_PREFIX = "interview-"
 
 
 class InterviewMode(StrEnum):
@@ -22,7 +24,13 @@ class InterviewMode(StrEnum):
 
 
 class Persona(StrEnum):
-    """면접관. BE Persona와 같다."""
+    """면접관. 목 서버 Persona와 같다."""
 
     DEVIL = "DEVIL"
     COFFEE_CHAT = "COFFEE_CHAT"
+    DUCK = "DUCK"
+
+
+def room_name(session_id: int) -> str:
+    """면접방 이름(AI 명세 6.1)."""
+    return f"{ROOM_NAME_PREFIX}{session_id}"

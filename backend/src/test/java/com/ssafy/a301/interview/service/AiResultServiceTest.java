@@ -2,11 +2,15 @@ package com.ssafy.a301.interview.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import com.ssafy.a301.application.domain.Application;
 import com.ssafy.a301.interview.InMemorySessionRuntimeStore;
 import com.ssafy.a301.interview.domain.AiJobType;
 import com.ssafy.a301.interview.domain.Answer;
+import com.ssafy.a301.interview.domain.AnswerImpressions;
 import com.ssafy.a301.interview.domain.AnswerSpeech;
 import com.ssafy.a301.interview.domain.InputType;
 import com.ssafy.a301.interview.domain.InterviewMode;
@@ -17,16 +21,20 @@ import com.ssafy.a301.interview.domain.Persona;
 import com.ssafy.a301.interview.domain.PlanClaim;
 import com.ssafy.a301.interview.domain.PlanQuestion;
 import com.ssafy.a301.interview.domain.PlanStatus;
+import com.ssafy.a301.interview.domain.SessionStatus;
+import com.ssafy.a301.interview.domain.SttGap;
 import com.ssafy.a301.interview.repository.AiJobQueue;
 import com.ssafy.a301.interview.repository.AiJobRepository;
 import com.ssafy.a301.interview.repository.AnswerRepository;
 import com.ssafy.a301.interview.repository.InterviewPlanRepository;
 import com.ssafy.a301.interview.repository.InterviewQuestionRepository;
+import com.ssafy.a301.interview.room.InterviewRoom;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import com.ssafy.a301.user.domain.User;
 import jakarta.persistence.EntityManager;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,6 +61,7 @@ class AiResultServiceTest {
     @Autowired private AiJobRepository jobs;
     @Autowired private EntityManager em;
     @MockitoBean private AiJobQueue queue;
+    @MockitoBean private InterviewRoom rooms;
 
     @BeforeEach
     void setUp() {
@@ -136,9 +145,59 @@ class AiResultServiceTest {
         InterviewQuestion question =
                 questions.findBySessionIdAndSeq(session.getId(), 2).orElseThrow();
         assertThat(question.getContent()).isEqualTo("질문2");
+        assertThat(question.getCriteria()).isEqualTo("기준2");
+        assertThat(question.getPromptVersion()).isNull();
+        assertThat(question.getModelVersion()).isNull();
         assertThat(question.getCreatedAt()).isEqualTo(STARTED_AT);
 
         assertThat(results.handle(questionStarted(session, 2))).isEqualTo(Outcome.DISCARDED);
+    }
+
+    // 기준: AI 명세 1.4·2.2, BE 설계 5.4(질문 행은 플랜이 아니라 실제로 출제한 질문의 글·채점 기준·버전으로 만든다)
+    @Test
+    void questionStartedSavesFollowUpQuestionAsAsked() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+
+        assertThat(
+                        results.handle(
+                                """
+                                {"type":"question.started","sessionId":%d,"seq":2,
+                                 "startedAt":"2026-10-15T12:01:00+09:00","content":"꼬리질문2",
+                                 "criteria":"꼬리기준2","promptVersion":"followup-v1",
+                                 "modelVersion":"gms-test"}
+                                """
+                                        .formatted(session.getId())))
+                .isEqualTo(Outcome.SAVED);
+
+        InterviewQuestion question =
+                questions.findBySessionIdAndSeq(session.getId(), 2).orElseThrow();
+        assertThat(question.getContent()).isEqualTo("꼬리질문2");
+        assertThat(question.getCriteria()).isEqualTo("꼬리기준2");
+        assertThat(question.getPromptVersion()).isEqualTo("followup-v1");
+        assertThat(question.getModelVersion()).isEqualTo("gms-test");
+    }
+
+    @Test
+    void questionStartedWithoutContentOrCriteriaIsInvalid() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+
+        for (String fields :
+                List.of(
+                        "\"criteria\":\"기준1\"",
+                        "\"content\":\" \",\"criteria\":\"기준1\"",
+                        "\"content\":\"질문1\"",
+                        "\"content\":\"질문1\",\"criteria\":\"\"")) {
+            String raw =
+                    "{\"type\":\"question.started\",\"sessionId\":%d,\"seq\":1,"
+                                    .formatted(session.getId())
+                            + "\"startedAt\":\"2026-10-15T12:01:00+09:00\","
+                            + fields
+                            + "}";
+            assertThatThrownBy(() -> results.handle(raw))
+                    .as(raw)
+                    .isInstanceOf(InvalidAiResultException.class);
+        }
+        assertThat(questions.findBySessionIdAndSeq(session.getId(), 1)).isEmpty();
     }
 
     @Test
@@ -160,6 +219,7 @@ class AiResultServiceTest {
         assertThat(answer.getContent()).isEqualTo("조회 쿼리를");
         assertThat(answer.getTokens()).hasSize(1);
         assertThat(answer.getSpeech()).isEqualTo(new AnswerSpeech(12.5, null));
+        assertThat(answer.getSttGaps()).isNull();
         assertThat(answer.getStartedAt())
                 .isEqualTo(OffsetDateTime.parse("2026-10-15T12:01:05.250+09:00"));
         assertThat(jobs.findAll())
@@ -169,6 +229,93 @@ class AiResultServiceTest {
                                         && job.getAnswerId().equals(answer.getId()));
 
         assertThat(results.handle(answerCompleted(session, 1, "다시"))).isEqualTo(Outcome.DISCARDED);
+    }
+
+    @Test
+    void timelineValuesAreSavedWithAnswer() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+        results.handle(questionStarted(session, 1));
+
+        assertThat(results.handle(answerCompletedWithTimeline(session, TIMELINE)))
+                .isEqualTo(Outcome.SAVED);
+
+        AnswerSpeech speech =
+                answers.findWithQuestionBySessionId(session.getId()).getFirst().getSpeech();
+        assertThat(speech.trailingOffAtMs()).containsExactly(9120);
+        assertThat(speech.impressions().promptVersion()).isEqualTo("impression-v1");
+        assertThat(speech.impressions().items())
+                .containsExactly(
+                        new AnswerImpressions.Item(1500, 0.98, 62.5, 70.1, 55.0, null, 66.0, 71.2));
+    }
+
+    @Test
+    void invalidTimelineValuesAreDroppedButAnswerIsSaved() {
+        // 타임라인 값은 저장만 하고 채점에 쓰지 않으므로, 범위를 벗어난 값만 버리고 답변은 저장한다
+        Map<String, Boolean> timesKept =
+                Map.of(
+                        TIMELINE.replace("[9120]", "[-1]"), false,
+                        TIMELINE.replace("\"atMs\":1500", "\"atMs\":-1"), true,
+                        TIMELINE.replace("\"face\":0.98", "\"face\":1.5"), true,
+                        TIMELINE.replace("\"trust\":71.2", "\"trust\":100.1"), true,
+                        TIMELINE.replace("\"impression-v1\"", "\"\""), true);
+        timesKept.forEach(
+                (timeline, kept) -> {
+                    InterviewSession session = startedSession(InterviewMode.VIDEO);
+                    results.handle(questionStarted(session, 1));
+
+                    assertThat(results.handle(answerCompletedWithTimeline(session, timeline)))
+                            .as(timeline)
+                            .isEqualTo(Outcome.SAVED);
+
+                    AnswerSpeech speech =
+                            answers.findWithQuestionBySessionId(session.getId())
+                                    .getFirst()
+                                    .getSpeech();
+                    assertThat(speech.trailingOffRatio()).isEqualTo(12.5);
+                    assertThat(speech.trailingOffAtMs() != null).as(timeline).isEqualTo(kept);
+                    // 시각만 틀린 경우는 인상이 남고, 인상이 틀린 경우는 인상만 버린다
+                    assertThat(speech.impressions() != null).as(timeline).isEqualTo(!kept);
+                });
+    }
+
+    @Test
+    void sttGapsAreSavedWithAnswer() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+        results.handle(questionStarted(session, 1));
+
+        assertThat(
+                        results.handle(
+                                answerCompletedWithSttGaps(
+                                        session,
+                                        "[{\"startMs\":21400,\"endMs\":23950},"
+                                                + "{\"startMs\":30000,\"endMs\":30000}]")))
+                .isEqualTo(Outcome.SAVED);
+
+        assertThat(answers.findWithQuestionBySessionId(session.getId()).getFirst().getSttGaps())
+                .containsExactly(new SttGap(21400, 23950), new SttGap(30000, 30000));
+    }
+
+    @Test
+    void invalidSttGapsAreDroppedButAnswerIsSaved() {
+        // 끊긴 구간이 틀려도 답변은 남긴다. 채점은 끊긴 구간 없이 한다(AI 명세 6.2)
+        for (String gaps :
+                List.of(
+                        "[{\"startMs\":-1,\"endMs\":100}]",
+                        "[{\"startMs\":500,\"endMs\":100}]",
+                        "[{\"startMs\":3000,\"endMs\":4000},{\"startMs\":1000,\"endMs\":2000}]",
+                        "[null]",
+                        "[]")) {
+            InterviewSession session = startedSession(InterviewMode.VIDEO);
+            results.handle(questionStarted(session, 1));
+
+            assertThat(results.handle(answerCompletedWithSttGaps(session, gaps)))
+                    .as(gaps)
+                    .isEqualTo(Outcome.SAVED);
+
+            Answer answer = answers.findWithQuestionBySessionId(session.getId()).getFirst();
+            assertThat(answer.getContent()).isEqualTo("답");
+            assertThat(answer.getSttGaps()).as(gaps).isNull();
+        }
     }
 
     @Test
@@ -226,6 +373,69 @@ class AiResultServiceTest {
     }
 
     @Test
+    void assignmentRejectedBeforeFirstQuestionFailsStartOnce() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+
+        assertThat(
+                        results.handle(
+                                assignmentRejected(
+                                        session, "CAPACITY_EXCEEDED", afterStart(session))))
+                .isEqualTo(Outcome.SAVED);
+        assertThat(session.getStatus()).isEqualTo(SessionStatus.START_FAILED);
+        verify(rooms).close(session.getId());
+
+        // 같은 메시지가 다시 오면 버린다
+        assertThat(
+                        results.handle(
+                                assignmentRejected(
+                                        session, "CAPACITY_EXCEEDED", afterStart(session))))
+                .isEqualTo(Outcome.DISCARDED);
+    }
+
+    @Test
+    void assignmentRejectedAfterQuestionOrBeforeRestartIsDiscarded() {
+        // 질문을 낸 뒤에는 배정이 이미 된 것이다
+        InterviewSession asked = startedSession(InterviewMode.CHAT);
+        results.handle(questionStarted(asked, 1));
+        assertThat(
+                        results.handle(
+                                assignmentRejected(asked, "INVALID_ASSIGNMENT", afterStart(asked))))
+                .isEqualTo(Outcome.DISCARDED);
+        assertThat(asked.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+
+        // 다시 시작하기 전에 보낸 거절이 늦게 왔다
+        InterviewSession restarted = startedSession(InterviewMode.CHAT);
+        String late =
+                assignmentRejected(
+                        restarted, "CAPACITY_EXCEEDED", restarted.getStartedAt().minusSeconds(1));
+        assertThat(results.handle(late)).isEqualTo(Outcome.DISCARDED);
+        assertThat(restarted.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+
+        // 시작 전이면 버린다
+        InterviewSession ready = newSession(InterviewMode.CHAT);
+        assertThat(results.handle(assignmentRejected(ready, "CAPACITY_EXCEEDED", STARTED_AT)))
+                .isEqualTo(Outcome.DISCARDED);
+        verify(rooms, never()).close(anyLong());
+    }
+
+    @Test
+    void assignmentRejectedWithoutReasonOrTimeIsInvalid() {
+        InterviewSession session = startedSession(InterviewMode.VIDEO);
+        String valid = assignmentRejected(session, "CAPACITY_EXCEEDED", afterStart(session));
+
+        for (String raw :
+                List.of(
+                        valid.replace("CAPACITY_EXCEEDED", "BUSY"),
+                        valid.replace("\"reason\":\"CAPACITY_EXCEEDED\",", ""),
+                        valid.replaceAll(",\"occurredAt\":\"[^\"]+\"", ""))) {
+            assertThatThrownBy(() -> results.handle(raw))
+                    .as(raw)
+                    .isInstanceOf(InvalidAiResultException.class);
+        }
+        assertThat(session.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+    }
+
+    @Test
     void unreadableMessagesAreInvalid() {
         for (String raw :
                 List.of(
@@ -244,7 +454,7 @@ class AiResultServiceTest {
     private InterviewSession newSession(InterviewMode mode) {
         User user = new User("ai-result-" + UUID.randomUUID() + "@example.com", "hash", "결과");
         em.persist(user);
-        Application application = new Application(user, "○○전자", "백엔드 개발자", "저는…");
+        Application application = new Application(user, "○○전자", "백엔드 개발자");
         em.persist(application);
         InterviewSession session = new InterviewSession(user, application, Persona.DEVIL, mode);
         em.persist(session);
@@ -311,9 +521,9 @@ class AiResultServiceTest {
     private static String questionStarted(InterviewSession session, int seq) {
         return """
         {"type":"question.started","sessionId":%d,"seq":%d,
-         "startedAt":"2026-10-15T12:01:00+09:00"}
+         "startedAt":"2026-10-15T12:01:00+09:00","content":"질문%d","criteria":"기준%d"}
         """
-                .formatted(session.getId(), seq);
+                .formatted(session.getId(), seq, seq, seq);
     }
 
     private static String answerCompleted(InterviewSession session, int seq, String content) {
@@ -326,11 +536,53 @@ class AiResultServiceTest {
                 .formatted(session.getId(), seq, content);
     }
 
+    // AI 명세 6.2 answer.completed 예시의 타임라인 값(emotion은 받지 못한 점수)
+    private static final String TIMELINE =
+            """
+            "trailingOffAtMs":[9120],
+            "impressions":{"promptVersion":"impression-v1","modelVersion":"jev-1.14.0",
+             "items":[{"atMs":1500,"face":0.98,"stability":62.5,"confidence":70.1,
+                       "expression":55.0,"emotion":null,"likeability":66.0,"trust":71.2}]}
+            """;
+
+    private static String answerCompletedWithTimeline(InterviewSession session, String timeline) {
+        return """
+        {"type":"answer.completed","sessionId":%d,"seq":1,
+         "answerStartedAt":"2026-10-15T12:01:05.250+09:00","content":"답",
+         "tokens":[{"text":"조회","startMs":0,"endMs":280}],
+         "speech":{"trailingOffRatio":12.5,"pitchRangeSt":null,%s},"endReason":"AUTO_SUBMIT"}
+        """
+                .formatted(session.getId(), timeline);
+    }
+
+    // AI 명세 6.2 answer.completed 예시처럼 STT를 다시 연결하지 못해 제출한 답변
+    private static String answerCompletedWithSttGaps(InterviewSession session, String sttGaps) {
+        return """
+        {"type":"answer.completed","sessionId":%d,"seq":1,
+         "answerStartedAt":"2026-10-15T12:01:05.250+09:00","content":"답",
+         "tokens":[{"text":"조회","startMs":0,"endMs":280}],
+         "speech":null,"sttGaps":%s,"endReason":"STT_FAILED"}
+        """
+                .formatted(session.getId(), sttGaps);
+    }
+
     private static String answerScored(long sessionId, long answerId, String scoreMethod) {
         return """
         {"type":"answer.scored","sessionId":%d,"jobId":"j2","answerId":%d,
          "evaluation":{"scoreMethod":"%s","criteria":{}}}
         """
                 .formatted(sessionId, answerId, scoreMethod);
+    }
+
+    private static OffsetDateTime afterStart(InterviewSession session) {
+        return session.getStartedAt().plusSeconds(1);
+    }
+
+    private static String assignmentRejected(
+            InterviewSession session, String reason, OffsetDateTime occurredAt) {
+        return """
+        {"type":"assignment.rejected","sessionId":%d,"reason":"%s","occurredAt":"%s"}
+        """
+                .formatted(session.getId(), reason, occurredAt);
     }
 }

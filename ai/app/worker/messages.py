@@ -6,12 +6,12 @@ AI는 DB를 읽지 않으므로 BE가 작업에 필요한 내용을 메시지에
   큐 수신부는 job_header로 공통 필드를 읽을 수 있으면
   실패 결과(INVALID_JOB)를 전송하고 폐기한다(AI 명세 1.3).
 - 명세에 없는 필드는 무시한다.
-  고도화에서 회사 공시 요약(AI 명세 8장)이 추가돼도
-  배포 순서와 관계없이 작업을 처리하게 하기 위함이다.
+  고도화에서 필드가 추가돼도 배포 순서와 관계없이 작업을 처리하게 하기 위함이다.
 - 글자 수·토큰 수 상한은 BE가 답변을 저장할 때 검사하므로 여기서 다시 검사하지 않는다.
 """
 
 import json
+import logging
 import math
 import uuid
 from collections.abc import Mapping
@@ -20,8 +20,22 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from app.common.answer import SpeechToken, VoiceMetrics, is_java_blank
-from app.common.session import MAX_SEQ, MIN_SEQ, InterviewMode
+from app.common.answer import (
+    ImpressionSample,
+    SpeechToken,
+    SttGap,
+    TimelineInput,
+    VoiceMetrics,
+    is_java_blank,
+)
+from app.common.cover_letter import (
+    CoverLetterItem,
+    InvalidCoverLetterError,
+    parse_cover_letter_items,
+)
+from app.common.session import MAX_SEQ, MIN_SEQ, InterviewMode, Persona
+
+log = logging.getLogger(__name__)
 
 
 class JobType(StrEnum):
@@ -63,6 +77,11 @@ class EvaluateAnswer:
     # SCORE_ANSWER가 이미 채점한 결과(AI 명세 3장 evaluation)다.
     # 형식 검사는 결과 생성이 담당한다
     evaluation: Mapping[str, Any] | None
+    # 다시보기 타임라인 입력(AI 명세 4장). 채팅이거나 이전 BE 메시지면 None이다
+    timeline: TimelineInput | None = None
+    # STT가 끊겨 인식하지 못한 구간(AI 명세 4장 sttGaps).
+    # 끊긴 적이 없거나 이전 BE 메시지면 비어 있다
+    stt_gaps: tuple[SttGap, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -81,7 +100,11 @@ class PlanJob(Job):
     job_type: ClassVar[JobType] = JobType.PLAN
     company_name: str
     job_title: str
-    cover_letter: str
+    # 자기소개서 문항(1~5개). 문항 순서대로다
+    cover_letter_items: tuple[CoverLetterItem, ...]
+    persona: Persona = Persona.COFFEE_CHAT
+    # 지원 회사의 회사 카드(AI 명세 8장). 파이프라인 카드 JSON을 그대로 두고, 없으면 None이다
+    company_card: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -89,6 +112,7 @@ class ScoreAnswerJob(Job):
     job_type: ClassVar[JobType] = JobType.SCORE_ANSWER
     answer_id: int
     mode: InterviewMode
+    persona: Persona = Persona.COFFEE_CHAT
     seq: int
     question: str
     criteria: str
@@ -97,13 +121,17 @@ class ScoreAnswerJob(Job):
     tokens: tuple[SpeechToken, ...] | None
     # 채팅 답변과 음성 지표를 계산하지 못한 화상 답변은 None이다
     speech: VoiceMetrics | None
+    # STT가 끊겨 인식하지 못한 구간(AI 명세 3장 sttGaps).
+    # 끊긴 적이 없거나 이전 BE 메시지면 비어 있다
+    stt_gaps: tuple[SttGap, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
 class EvaluateJob(Job):
     job_type: ClassVar[JobType] = JobType.EVALUATE
     mode: InterviewMode
-    cover_letter: str
+    persona: Persona = Persona.COFFEE_CHAT
+    cover_letter_items: tuple[CoverLetterItem, ...]
     claims: tuple[Claim, ...]
     answers: tuple[EvaluateAnswer, ...]
     # 같은 날 앞서 끝난 면접들의 summary(AI 명세 4장). 이전 BE 메시지에는 없다
@@ -151,11 +179,38 @@ def _text(data: Mapping[str, Any], key: str, path: str = "") -> str:
     return value
 
 
+def _cover_letter_items(data: Mapping[str, Any]) -> tuple[CoverLetterItem, ...]:
+    try:
+        return parse_cover_letter_items(data.get("coverLetterItems"), data.get("coverLetter"))
+    except InvalidCoverLetterError as e:
+        raise InvalidJobError(str(e)) from e
+
+
 def _mode(data: Mapping[str, Any]) -> InterviewMode:
     try:
         return InterviewMode(str(data.get("mode")))
     except ValueError as e:
         raise InvalidJobError("mode는 VIDEO 또는 CHAT이어야 한다") from e
+
+
+def _persona(data: Mapping[str, Any]) -> Persona:
+    # 필드를 추가하기 전에 BE가 전송한 작업은 persona가 없으므로,
+    # 개발자 면접관으로 처리한다(AI 명세 1.3)
+    value = data.get("persona")
+    if value is None:
+        return Persona.COFFEE_CHAT
+    try:
+        return Persona(str(value))
+    except ValueError as e:
+        raise InvalidJobError(f"persona는 {', '.join(Persona)} 중 하나여야 한다") from e
+
+
+def _company_card(data: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """회사를 찾지 못했거나 카드가 없으면 필드가 없다(AI 명세 8장). 카드 내용은 해석하지 않는다."""
+    value = data.get("companyCard")
+    if value is None:
+        return None
+    return _object(value, "companyCard")
 
 
 def _object(value: Any, path: str) -> Mapping[str, Any]:
@@ -215,6 +270,86 @@ def _speech(data: Mapping[str, Any], path: str = "") -> VoiceMetrics | None:
     )
 
 
+# AI 명세 6.6 impressions.items의 인상 6항목
+_IMPRESSION_KEYS = ("stability", "confidence", "expression", "emotion", "likeability", "trust")
+
+
+def _number(value: object) -> float:
+    # bool은 int의 하위 형식이므로 형식을 정확히 비교한다
+    if not (type(value) is int or type(value) is float) or not math.isfinite(value):
+        raise ValueError("유한한 숫자가 아니다")
+    return float(value)
+
+
+def _impression_sample(value: object) -> ImpressionSample:
+    if not isinstance(value, Mapping):
+        raise ValueError("items가 JSON 객체가 아니다")
+    at_ms = value.get("atMs")
+    if type(at_ms) is not int or at_ms < 0:
+        raise ValueError("atMs가 0 이상의 정수가 아니다")
+    scores = {
+        key: None if value.get(key) is None else _number(value.get(key)) for key in _IMPRESSION_KEYS
+    }
+    return ImpressionSample(at_ms=at_ms, face=_number(value.get("face")), scores=scores)
+
+
+def _timeline(data: Mapping[str, Any], path: str = "") -> TimelineInput | None:
+    """다시보기 타임라인 입력. 형식이 틀리면 None으로 보고 결과 생성은 계속한다.
+
+    타임라인은 저장만 하는 부가 결과라 결과 생성 전체를 실패시키지 않는다(AI 명세 4장).
+    """
+    value = data.get("timeline")
+    if value is None:
+        return None
+    try:
+        timeline = _object(value, f"{path}timeline")
+        times = timeline.get("trailingOffAtMs")
+        if times is not None and (
+            not isinstance(times, list) or any(type(ms) is not int or ms < 0 for ms in times)
+        ):
+            raise ValueError("trailingOffAtMs가 0 이상의 정수 목록이 아니다")
+        impressions = timeline.get("impressions")
+        items = None
+        if impressions is not None:
+            raw = _object(impressions, f"{path}timeline.impressions").get("items")
+            if not isinstance(raw, list):
+                raise ValueError("impressions.items가 목록이 아니다")
+            items = tuple(_impression_sample(item) for item in raw)
+        return TimelineInput(
+            trailing_off_at_ms=None if times is None else tuple(times), impressions=items
+        )
+    except (InvalidJobError, ValueError) as e:
+        log.warning("%stimeline 형식이 틀려 타임라인 없이 진행한다: %s", path, e)
+        return None
+
+
+def _stt_gaps(data: Mapping[str, Any], path: str = "") -> tuple[SttGap, ...]:
+    """STT가 끊겨 인식하지 못한 구간(AI 명세 3·4장 sttGaps).
+
+    없거나 형식이 틀리면 빈 목록이다.
+    끊긴 구간은 채점을 보정하는 데만 사용하므로, 형식이 틀려도 채점·결과 생성을 실패시키지 않는다.
+    """
+    value = data.get("sttGaps")
+    if value is None:
+        return ()
+    try:
+        if not isinstance(value, list):
+            raise ValueError("목록이 아니다")
+        gaps = []
+        for item in value:
+            if not isinstance(item, Mapping):
+                raise ValueError("구간이 JSON 객체가 아니다")
+            start, end = item.get("startMs"), item.get("endMs")
+            # bool은 int의 하위 형식이므로 형식을 정확히 비교한다
+            if type(start) is not int or type(end) is not int or not 0 <= start <= end:
+                raise ValueError("startMs·endMs가 0 ≤ startMs ≤ endMs인 정수가 아니다")
+            gaps.append(SttGap(start, end))
+        return tuple(gaps)
+    except ValueError as e:
+        log.warning("%ssttGaps 형식이 틀려 끊긴 구간 없이 진행한다: %s", path, e)
+        return ()
+
+
 def _claims(data: Mapping[str, Any]) -> tuple[Claim, ...]:
     claims = []
     for i, item in enumerate(_list(data, "claims")):
@@ -270,6 +405,8 @@ def _evaluate_answers(data: Mapping[str, Any]) -> tuple[EvaluateAnswer, ...]:
                 tokens=_tokens(answer, path),
                 speech=_speech(answer, path),
                 evaluation=evaluation,
+                timeline=_timeline(answer, path),
+                stt_gaps=_stt_gaps(answer, path),
             )
         )
     # 질문 하나에 답변 하나이므로(answers.question_id UNIQUE)
@@ -375,7 +512,9 @@ def parse_job(raw: str | bytes | Mapping[str, Any]) -> Job:
                 requested_at=requested_at,
                 company_name=_text(data, "companyName"),
                 job_title=_text(data, "jobTitle"),
-                cover_letter=_text(data, "coverLetter"),
+                cover_letter_items=_cover_letter_items(data),
+                persona=_persona(data),
+                company_card=_company_card(data),
             )
         case JobType.SCORE_ANSWER:
             return ScoreAnswerJob(
@@ -384,12 +523,14 @@ def parse_job(raw: str | bytes | Mapping[str, Any]) -> Job:
                 requested_at=requested_at,
                 answer_id=_positive_id(data, "answerId"),
                 mode=_mode(data),
+                persona=_persona(data),
                 seq=_seq(data),
                 question=_text(data, "question"),
                 criteria=_text(data, "criteria"),
                 content=_text(data, "content"),
                 tokens=_tokens(data),
                 speech=_speech(data),
+                stt_gaps=_stt_gaps(data),
             )
         case JobType.EVALUATE:
             return EvaluateJob(
@@ -397,7 +538,8 @@ def parse_job(raw: str | bytes | Mapping[str, Any]) -> Job:
                 session_id=session_id,
                 requested_at=requested_at,
                 mode=_mode(data),
-                cover_letter=_text(data, "coverLetter"),
+                persona=_persona(data),
+                cover_letter_items=_cover_letter_items(data),
                 claims=_claims(data),
                 answers=_evaluate_answers(data),
                 earlier_summaries=_earlier_summaries(data),

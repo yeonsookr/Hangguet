@@ -85,6 +85,35 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
             @Param("to") OffsetDateTime to,
             Pageable pageable);
 
+    /** 4.6. 한 지원서로 본 연습 면접(5.13과 같은 기준) */
+    @EntityGraph(attributePaths = "application")
+    @Query(
+            value =
+                    """
+                    select s from InterviewSession s
+                    where s.user.id = :userId
+                      and s.application.id = :applicationId
+                      and s.status in :statuses
+                      and exists (
+                          select a.id from Answer a where a.question.session = s
+                      )
+                    """,
+            countQuery =
+                    """
+                    select count(s) from InterviewSession s
+                    where s.user.id = :userId
+                      and s.application.id = :applicationId
+                      and s.status in :statuses
+                      and exists (
+                          select a.id from Answer a where a.question.session = s
+                      )
+                    """)
+    Page<InterviewSession> findApplicationSessions(
+            @Param("userId") long userId,
+            @Param("applicationId") long applicationId,
+            @Param("statuses") Collection<SessionStatus> statuses,
+            Pageable pageable);
+
     @Query(
             """
             select count(s) from InterviewSession s
@@ -213,4 +242,9 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from InterviewSession s where s.id = :id")
     Optional<InterviewSession> findByIdForUpdate(@Param("id") long id);
+
+    /** 그룹 면접 참가자들의 면접을 id 순서로 잠근다(잠금 순서: 그룹 → 면접, docs/그룹면접-설계.md 9장) */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from InterviewSession s where s.id in :ids order by s.id")
+    List<InterviewSession> findAllForUpdate(@Param("ids") Collection<Long> ids);
 }

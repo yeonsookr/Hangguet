@@ -21,6 +21,7 @@ from collections.abc import Callable, Mapping, Sequence
 from enum import StrEnum
 from typing import Any
 
+from app.common.cover_letter import cover_letter_text
 from app.common.gms import (
     Chat,
     GmsBadOutputError,
@@ -36,7 +37,7 @@ from app.common.results import (
     ResultType,
 )
 from app.common.session import InterviewMode
-from app.interview.result import cover_letter, feedback
+from app.interview.result import cover_letter, feedback, timeline_feedback
 from app.interview.result.cover_letter import (
     CoverLetterInput,
     confirm_cover_letter,
@@ -44,6 +45,13 @@ from app.interview.result.cover_letter import (
 )
 from app.interview.result.feedback import AnswerForFeedback, SessionForFeedback, write_feedback
 from app.interview.result.scores import answer_score, session_scores
+from app.interview.result.timeline import (
+    TimelineAnswer,
+    build_timelines,
+    timeline_json,
+    window_text,
+)
+from app.interview.result.timeline_feedback import CheckpointForFeedback, write_texts
 from app.interview.scoring import judge
 from app.interview.scoring.job import AnswerInput, build_evaluation
 from app.interview.scoring.judge import Criterion, StructureBrokenError, parse_item
@@ -57,7 +65,8 @@ log = logging.getLogger(__name__)
 # BE 최대 대기 시간(BE 설계 5.4, ai-job.analysis-timeout, AI 명세 5장)과 같은 값이다.
 # BE가 작업을 요청한 시각(requestedAt)부터 계산해 큐에서 대기한 시간까지 포함한다(AI 명세 5장)
 ANALYSIS_TIMEOUT_SECONDS = 600.0
-# 점수는 판정 단계 점수의 기대값이므로 가장 낮은 단계와 가장 높은 단계의 점수 사이다(AI 명세 3장)
+# 저장된 점수는 판정 단계의 고정 점수이거나 이전 채점의 단계 점수 기대값이므로
+# 가장 낮은 단계와 가장 높은 단계의 점수 사이다(AI 명세 3장)
 _SCORE_RANGE = range(min(LEVEL_SCORES.values()), max(LEVEL_SCORES.values()) + 1)
 _SCORE_METHODS = frozenset(method.value for method in ScoreMethod)
 # 답변 채점이 화상 답변마다 기록하는 말하기 지표(AI 명세 3장)
@@ -92,6 +101,7 @@ def evaluate_answer_input(mode: InterviewMode, answer: EvaluateAnswer) -> Answer
         content=answer.content,
         tokens=answer.tokens,
         voice=answer.speech,
+        stt_gaps=answer.stt_gaps,
     )
 
 
@@ -179,7 +189,7 @@ def _confirm_cover_letters(
     for answer, evaluation in zip(job.answers, evaluations, strict=True):
         source = CoverLetterInput(
             answer_id=answer.answer_id,
-            cover_letter=job.cover_letter,
+            cover_letter=cover_letter_text(job.cover_letter_items),
             claims=job.claims,
             question=answer.question,
             content=answer.content,
@@ -220,14 +230,19 @@ def build_result(
     progress(AnalysisStep.WRITING_FEEDBACK)
     session = SessionForFeedback(
         answers=[
-            AnswerForFeedback(a.answer_id, a.seq, a.question, a.content, e["criteria"])
+            AnswerForFeedback(a.answer_id, a.seq, a.question, a.content, e["criteria"], a.stt_gaps)
             for a, e in zip(job.answers, evaluations, strict=True)
         ],
         scores=scores,
+        persona=job.persona,
         earlier_summaries=job.earlier_summaries,
     )
     written = write_feedback(session, feedback_chat)
     models.add(written.model)
+    if job.mode is InterviewMode.VIDEO:
+        timelines = _timelines(job, feedback_chat, models)
+        for answer, evaluation in zip(job.answers, evaluations, strict=True):
+            evaluation["timeline"] = timelines.get(answer.answer_id)
     return {
         "answers": [
             {
@@ -251,9 +266,43 @@ def build_result(
     }
 
 
+def _timelines(job: EvaluateJob, chat: Chat, models: set[str]) -> dict[int, dict[str, Any]]:
+    """다시보기 타임라인(AI 명세 4장). 계산하지 못해도 결과 생성은 실패시키지 않는다."""
+    try:
+        timelines = build_timelines(
+            [TimelineAnswer(a.answer_id, a.tokens, a.timeline, a.stt_gaps) for a in job.answers]
+        )
+        by_id = {a.answer_id: a for a in job.answers}
+        items = [
+            CheckpointForFeedback(
+                answer_id=aid,
+                question=by_id[aid].question,
+                spoken=window_text(by_id[aid].tokens, checkpoint.at_ms),
+                checkpoint=checkpoint,
+            )
+            for aid, found in timelines.items()
+            for checkpoint in found.checkpoints
+        ]
+        texts = write_texts(items, chat, models)
+        return {
+            aid: timeline_json(
+                found, {(at, metric): text for (a, at, metric), text in texts.items() if a == aid}
+            )
+            for aid, found in timelines.items()
+        }
+    except Exception:
+        log.exception("다시보기 타임라인을 만들지 못했다 sessionId=%s", job.session_id)
+        return {}
+
+
 def _versions(models: set[str]) -> str:
     # AI 명세 9장: EVALUATE는 사용한 Prompt·Model 버전을 로그에만 남긴다
-    prompts = (judge.PROMPT_VERSION, cover_letter.PROMPT_VERSION, feedback.PROMPT_VERSION)
+    prompts = (
+        judge.PROMPT_VERSION,
+        cover_letter.PROMPT_VERSION,
+        feedback.PROMPT_VERSION,
+        timeline_feedback.PROMPT_VERSION,
+    )
     return f"prompt={','.join(prompts)} model={','.join(sorted(models)) or '-'}"
 
 

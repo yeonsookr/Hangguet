@@ -6,11 +6,12 @@ import re
 import urllib.request
 from collections import Counter
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 from pipeline.verify import normalize
 
-PROMPT_VERSION = "card-v4"
+PROMPT_VERSION = "card-v9"
 INPUT_LIMIT = 6000
 NEWS_EVENTS = 12  # 최근 이슈 입력에 넣는 사건 묶음 수 (큰 것부터). 16개부터 반복 오류가 났다
 MAX_OUTPUT_TOKENS = 1500
@@ -28,17 +29,34 @@ _SKIP = re.compile(
     r"|인증|정보보호|리스크|위험|환율|통화|금리|차입|이자|대손|보안"
 )
 
-SYSTEM = (
+# 인재상은 card-v5부터 사업 방향과 따로 부른다(사업보고서 문장 6000자에 묻혀서).
+# card-v4~v8은 개수 제한(1~3개, 7개), 원칙 합치기·쪼개기, 제목 중복,
+# 계층형 원문(현대자동차 분류 5개 > 세부 10개)에서 분류와 세부를 섞는 문제가 이어졌다.
+# card-v9부터 원문 구조를 그대로 옮기는 추출기로
+# 바꿨다: title(항목명 원문 그대로)·parent(상위 범주)·details(설명 원문 구절)를 받아 셋 다 원문과
+# 대조한다. 63곳 시험(2026-10-29, gpt-5.6-terra)에서 원문에 없는 값 0개, 같은 원문은 같은 구조였다.
+# 프롬프트가 길어 파일로 둔다
+TALENT_SYSTEM = (Path(__file__).parent / "talent_prompt.txt").read_text(encoding="utf-8")
+
+
+def talent_model() -> str:
+    """인재상만 다른 모델로 부른다(TALENT_LLM_MODEL, 비우면 LLM_MODEL).
+
+    계층형 원문의 상위·하위 구분을 gpt-4.1-mini는 지키지 못했다(현대자동차 15개, 한화시스템 분류
+    중복). 인재상은 카드 전체를 만들 때만 회사당 한 번 불러서 강한 모델을 써도 부담이 작다.
+    """
+    return os.environ.get("TALENT_LLM_MODEL") or os.environ.get("LLM_MODEL", "")
+
+
+DIRECTION_SYSTEM = (
     "너는 회사 자료를 면접 준비용 카드로 요약한다. 주어진 원문에 없는 내용은 쓰지 않는다.\n"
-    "- talent: 인재상 원문에서 회사가 바라는 인재의 특징 1~3개\n"
     "- direction: 사업보고서 후보 문장 중 회사가 앞으로 집중·강화하려는 방향 1~3개. "
     "회사의 핵심 사업과 관련된 것을 고르고, 시장 전망이나 지난 실적만 있는 문장은 고르지 않는다\n"
     "- quote: 근거가 된 후보 문장을 한 글자도 바꾸지 말고 그대로 옮긴다\n"
-    "- keyword·summary: quote에 적힌 내용만 짧게 다시 쓴다. "
+    "- summary: quote에 적힌 내용만 짧게 다시 쓴다. "
     "quote에 없는 목적·원인·효과를 덧붙이지 않는다\n"
-    "- 원문이 비어 있으면 그 항목은 빈 배열로 둔다\n"
-    'JSON으로만 답한다: {"talent": [{"keyword": str, "quote": str}], '
-    '"direction": [{"summary": str, "quote": str}]}'
+    "- 고를 문장이 없으면 빈 배열로 둔다\n"
+    'JSON으로만 답한다: {"direction": [{"summary": str, "quote": str}]}'
 )
 
 
@@ -74,9 +92,15 @@ def market_input(business: str) -> str:
     return _pick(business, _MARKET)
 
 
-def build_messages(name: str, talent_text: str, business_text: str) -> list[dict[str, str]]:
-    user = f"회사: {name}\n\n[인재상 원문]\n{talent_text}\n\n[사업보고서 문장]\n{business_text}"
-    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+def build_talent_messages(name: str, talent_text: str) -> list[dict[str, str]]:
+    data = json.dumps({"name": name, "talent_text": talent_text}, ensure_ascii=False, indent=2)
+    user = f"[입력 데이터]\n{data}"
+    return [{"role": "system", "content": TALENT_SYSTEM}, {"role": "user", "content": user}]
+
+
+def build_direction_messages(name: str, business_text: str) -> list[dict[str, str]]:
+    user = f"회사: {name}\n\n[사업보고서 문장]\n{business_text}"
+    return [{"role": "system", "content": DIRECTION_SYSTEM}, {"role": "user", "content": user}]
 
 
 def build_market_messages(name: str, market_text: str) -> list[dict[str, str]]:
@@ -144,10 +168,13 @@ def parse_reply(content: str) -> dict[str, Any]:
     return result
 
 
-def call_llm(messages: list[dict[str, str]]) -> dict[str, Any]:
-    """OpenAI 호환 chat completions 호출. 로컬(Ollama)과 GMS 모두 환경변수만 바꿔 쓴다."""
+def call_llm(messages: list[dict[str, str]], model: str | None = None) -> dict[str, Any]:
+    """OpenAI 호환 chat completions 호출. 로컬(Ollama)과 GMS 모두 환경변수만 바꿔 쓴다.
+
+    model을 주면 LLM_MODEL 대신 그 모델을 부른다(인재상, talent_model()).
+    """
     payload: dict[str, Any] = {
-        "model": os.environ["LLM_MODEL"],
+        "model": model or os.environ["LLM_MODEL"],
         "messages": messages,
         "response_format": {"type": "json_object"},
         "temperature": 0,
@@ -173,15 +200,39 @@ def call_llm(messages: list[dict[str, str]]) -> dict[str, Any]:
 
 
 def to_card(
-    llm: dict[str, Any], *, corp_code: str, name: str, talent_source: str, report_source: str
+    llm: dict[str, Any],
+    *,
+    corp_code: str,
+    name: str,
+    talent_source: str,
+    report_source: str,
+    report: dict[str, str] | None = None,
+    talent_page: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    """report·talent_page는 읽은 원문 정보(없으면 None). BE가 출처 링크로 쓴다."""
+    talent: list[dict[str, Any]] = []
+    for item in llm.get("talent", []):
+        if isinstance(item, str):
+            talent.append({"title": item, "parent": None, "details": [], "source": talent_source})
+        elif isinstance(item, dict):
+            talent.append(
+                {
+                    "title": item.get("title", ""),
+                    "parent": item.get("parent"),
+                    "details": item.get("details") or [],
+                    "source": talent_source,
+                }
+            )
     return {
         "corp_code": corp_code,
         "name": name,
         "generated_at": date.today().isoformat(),
         "prompt_version": PROMPT_VERSION,
         "model": os.environ.get("LLM_MODEL", ""),
-        "talent": [{**t, "source": talent_source} for t in llm.get("talent", [])],
+        "talent_model": talent_model(),
+        "report": report,
+        "talent_page": talent_page,
+        "talent": talent,
         "direction": [{**d, "source": report_source} for d in llm.get("direction", [])],
         "market": [{**m, "source": report_source} for m in llm.get("market", [])],
         "recent": llm.get("recent", []),  # 출처(기사 링크)는 link_articles가 붙인다

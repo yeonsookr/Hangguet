@@ -15,6 +15,10 @@ export const authEndpoints = {
   tokenRefresh: "/auth/token/refresh",
   /** 1.5 POST 로그아웃 */
   logout: "/auth/logout",
+  /** 1.6 POST 소셜 로그인 (토큰 없이). provider는 kakao · google */
+  socialLogin: (provider: "kakao" | "google") => `/auth/oauth/${provider}`,
+  /** 1.7 POST 소셜 회원가입 (토큰 없이) */
+  socialSignup: "/auth/oauth/signup",
 } as const;
 
 /** 2. 회원 */
@@ -27,6 +31,10 @@ export const userEndpoints = {
   profileImageUploadUrl: "/users/me/profile-image/upload-url",
   /** 2.5 PUT 프로필 사진 등록 · 2.6 DELETE 프로필 사진 삭제 */
   profileImage: "/users/me/profile-image",
+  /** 2.8 GET 연습 알림 설정 · 2.9 PUT 켜기 · 2.10 PATCH 시각 변경 · 2.11 DELETE 끄기 */
+  practiceAlarm: "/users/me/practice-alarm",
+  /** 2.12 PUT 소셜 계정 연결 · 2.13 DELETE 연결 해제. provider는 kakao만 */
+  socialAccount: (provider: "kakao") => `/users/me/social-accounts/${provider}`,
 } as const;
 
 /** 3. 홈 · 스트릭 */
@@ -43,8 +51,12 @@ export const homeEndpoints = {
 export const applicationEndpoints = {
   /** 4.1 POST 지원서 작성 · 4.3 GET 지원서 목록 */
   root: "/applications",
-  /** 4.2 GET 조회 · 4.4 PATCH 수정 · 4.5 DELETE 삭제 */
+  /** 4.2 GET 조회 · 4.5 DELETE 삭제 */
   detail: (applicationId: Id) => `/applications/${applicationId}`,
+  /** 4.6 GET 지원서의 연습 면접 목록(page · size) */
+  sessions: (applicationId: Id) => `/applications/${applicationId}/interview-sessions`,
+  /** 4.7 GET 회사 목록 */
+  companies: "/companies",
 } as const;
 
 /** 5. 면접 진행 */
@@ -113,6 +125,8 @@ export const inquiryEndpoints = {
   messages: (inquiryId: Id) => `/inquiries/${inquiryId}/messages`,
   /** 9.5 POST 문의 종료(토큰 없이도) */
   close: (inquiryId: Id) => `/inquiries/${inquiryId}/close`,
+  /** 9.11 POST 문의 사진 업로드 주소(토큰 없이도) */
+  attachmentUploadUrl: "/inquiries/attachments/upload-url",
 } as const;
 
 export const endpoints = {

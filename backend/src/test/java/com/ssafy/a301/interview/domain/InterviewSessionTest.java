@@ -15,8 +15,7 @@ import org.junit.jupiter.api.Test;
 class InterviewSessionTest {
 
     private final User user = withId(new User("a@ssafy.com", "hash", "면접왕"), 1);
-    private final Application application =
-            withId(new Application(user, "○○전자", "백엔드 개발자", "저는…"), 10);
+    private final Application application = withId(new Application(user, "○○전자", "백엔드 개발자"), 10);
 
     private InterviewSession session(InterviewMode mode) {
         return withId(new InterviewSession(user, application, Persona.DEVIL, mode), 55);
@@ -48,6 +47,23 @@ class InterviewSessionTest {
                 .isInstanceOf(ApiException.class)
                 .extracting(e -> ((ApiException) e).errorCode())
                 .isEqualTo(ErrorCode.INVALID_SESSION_STATE);
+    }
+
+    @Test
+    void startFailedIsStartedAgainOnly() {
+        InterviewSession s = session(InterviewMode.VIDEO);
+        assertThatThrownBy(s::failStart).isInstanceOf(ApiException.class);
+
+        s.start(T0);
+        s.failStart();
+        assertThat(s.getStatus()).isEqualTo(SessionStatus.START_FAILED);
+        assertThat(s.canStart()).isTrue();
+        assertThatThrownBy(() -> s.end(T0.plusMinutes(1), 0)).isInstanceOf(ApiException.class);
+
+        s.start(T0.plusMinutes(1));
+        assertThat(s.getStatus()).isEqualTo(SessionStatus.IN_PROGRESS);
+        assertThat(s.getStartedAt()).isEqualTo(T0.plusMinutes(1));
+        assertThat(s.canStart()).isFalse();
     }
 
     @Test

@@ -15,11 +15,27 @@ public enum ErrorCode {
     AGREEMENT_REQUIRED(HttpStatus.BAD_REQUEST, "필수 약관에 모두 동의해 주세요."),
     EMAIL_DUPLICATED(HttpStatus.CONFLICT, "이미 사용 중인 이메일이에요."),
     PASSWORD_MISMATCH(HttpStatus.BAD_REQUEST, "비밀번호가 맞지 않아요."),
+    PASSWORD_NOT_SET(HttpStatus.CONFLICT, "소셜 로그인 회원은 비밀번호가 없어요."),
+    SOCIAL_LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "소셜 로그인에 실패했어요. 다시 시도해 주세요."),
+    SOCIAL_LOGIN_UNAVAILABLE(
+            HttpStatus.SERVICE_UNAVAILABLE, "소셜 로그인 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
+    SOCIAL_EMAIL_REQUIRED(HttpStatus.BAD_REQUEST, "이메일 제공에 동의해야 가입할 수 있어요."),
+    SOCIAL_EMAIL_DUPLICATED(HttpStatus.CONFLICT, "이미 가입한 이메일이에요. 처음 가입한 방법으로 로그인해 주세요."),
+    SIGNUP_TOKEN_INVALID(HttpStatus.UNAUTHORIZED, "가입 시간이 지났어요. 다시 로그인해 주세요."),
+    SOCIAL_LINK_FAILED(HttpStatus.BAD_REQUEST, "카카오 계정을 확인하지 못했어요. 다시 시도해 주세요."),
+    SOCIAL_ALREADY_LINKED(HttpStatus.CONFLICT, "이미 연결한 소셜 계정이 있어요."),
+    SOCIAL_ACCOUNT_IN_USE(HttpStatus.CONFLICT, "다른 회원이 쓰고 있는 카카오 계정이에요."),
     FILE_NOT_FOUND(HttpStatus.NOT_FOUND, "업로드한 파일을 찾을 수 없어요."),
+
+    // 연습 알림
+    PRACTICE_ALARM_UNAVAILABLE(HttpStatus.CONFLICT, "카카오 계정을 연결한 회원만 연습 알림을 받을 수 있어요."),
+    KAKAO_CONSENT_FAILED(HttpStatus.BAD_REQUEST, "카카오 동의를 확인하지 못했어요. 다시 시도해 주세요."),
+    KAKAO_ACCOUNT_MISMATCH(HttpStatus.BAD_REQUEST, "로그인에 쓰는 카카오 계정으로 동의해 주세요."),
+    KAKAO_MESSAGE_CONSENT_REQUIRED(HttpStatus.BAD_REQUEST, "카카오톡 메시지 전송에 동의해야 알림을 받을 수 있어요."),
+    KAKAO_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "카카오 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요."),
 
     // 지원서
     APPLICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "지원서를 찾을 수 없어요."),
-    APPLICATION_IN_USE(HttpStatus.CONFLICT, "면접에 사용한 지원서는 수정하거나 삭제할 수 없어요."),
     COVER_LETTER_CHECK_UNAVAILABLE(
             HttpStatus.SERVICE_UNAVAILABLE, "자기소개서를 확인하지 못했어요. 잠시 후 다시 시도해 주세요."),
 
@@ -32,6 +48,15 @@ public enum ErrorCode {
     PLAN_NOT_FAILED(HttpStatus.CONFLICT, "면접 준비가 실패한 상태가 아니에요."),
     ANSWER_ALREADY_SUBMITTED(HttpStatus.CONFLICT, "이미 답변한 질문이에요."),
     ROOM_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "면접방을 열지 못했어요. 잠시 후 다시 시도해 주세요."),
+
+    // 그룹 면접
+    GROUP_NOT_FOUND(HttpStatus.NOT_FOUND, "그룹을 찾을 수 없어요."),
+    GROUP_FULL(HttpStatus.CONFLICT, "그룹 인원이 다 찼어요."),
+    ALREADY_IN_GROUP(HttpStatus.CONFLICT, "이미 참가 중인 그룹 면접이 있어요."),
+    INVALID_GROUP_STATE(HttpStatus.CONFLICT, "지금은 할 수 없는 요청이에요."),
+    GROUP_SESSION(HttpStatus.CONFLICT, "그룹 면접은 방장이 그룹에서 시작해요."),
+    GROUP_NOT_READY(HttpStatus.CONFLICT, "모든 참가자가 준비하고 질문 준비가 끝나야 시작할 수 있어요."),
+    NOT_GROUP_HOST(HttpStatus.FORBIDDEN, "방장만 시작할 수 있어요."),
 
     // 결과·성장 리뷰
     RESULT_NOT_READY(HttpStatus.CONFLICT, "결과를 만들고 있어요."),

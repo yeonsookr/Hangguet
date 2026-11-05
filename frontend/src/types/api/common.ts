@@ -23,9 +23,26 @@ export type ErrorCode =
   | "EMAIL_DUPLICATED"
   | "PASSWORD_MISMATCH"
   | "FILE_NOT_FOUND"
+  | "PASSWORD_NOT_SET"
+  // 소셜 로그인
+  | "SOCIAL_EMAIL_REQUIRED"
+  | "SOCIAL_LOGIN_FAILED"
+  | "SOCIAL_EMAIL_DUPLICATED"
+  | "SOCIAL_LOGIN_UNAVAILABLE"
+  | "SIGNUP_TOKEN_INVALID"
+  // 소셜 계정 연결
+  | "SOCIAL_LINK_FAILED"
+  | "SOCIAL_ALREADY_LINKED"
+  | "SOCIAL_ACCOUNT_IN_USE"
+  // 연습 알림
+  | "PRACTICE_ALARM_UNAVAILABLE"
+  | "KAKAO_CONSENT_FAILED"
+  | "KAKAO_ACCOUNT_MISMATCH"
+  | "KAKAO_MESSAGE_CONSENT_REQUIRED"
+  | "KAKAO_UNAVAILABLE"
   // 지원서
   | "APPLICATION_NOT_FOUND"
-  | "APPLICATION_IN_USE"
+  | "COVER_LETTER_CHECK_UNAVAILABLE"
   // 면접 진행
   | "SESSION_NOT_FOUND"
   | "QUESTION_NOT_FOUND"
@@ -72,7 +89,7 @@ export interface ProblemDetail {
   errors?: FieldError[];
 }
 
-/** 페이지 목록 응답(웹 Swagger 4.3 · 5.13 · 7.2). `number`는 0부터 */
+/** 페이지 목록 응답(웹 Swagger 4.3 · 4.6 · 5.13 · 7.2 · 9.2). `number`는 0부터 */
 export interface Page<T> {
   content: T[];
   page: {
@@ -83,7 +100,7 @@ export interface Page<T> {
   };
 }
 
-/** 페이지 목록 요청 쿼리(4.3 · 7.2). 기본값은 API마다 다르다 */
+/** 페이지 목록 요청 쿼리(4.3 · 4.6 · 7.2). 기본값은 API마다 다르다 */
 export interface PageQuery {
   /** 0 이상, 기본 0 */
   page?: number;

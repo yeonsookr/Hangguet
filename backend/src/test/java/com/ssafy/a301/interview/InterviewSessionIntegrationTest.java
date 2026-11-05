@@ -39,6 +39,7 @@ import com.ssafy.a301.interview.repository.InterviewSessionRepository;
 import com.ssafy.a301.interview.room.InterviewRoom;
 import com.ssafy.a301.user.domain.User;
 import com.ssafy.a301.user.repository.UserRepository;
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -75,6 +76,9 @@ import tools.jackson.databind.json.JsonMapper;
 @AutoConfigureMockMvc
 @Import(InMemorySessionRuntimeStore.Config.class)
 class InterviewSessionIntegrationTest {
+    // 회사 카드 매칭 확인용. 실제 DART 고유번호와 겹치지 않게 9로 시작한다
+    private static final String CARD_CORP_CODE = "99000401";
+
     @Autowired private MockMvc mvc;
     @Autowired private UserRepository users;
     @Autowired private ApplicationRepository applications;
@@ -115,11 +119,22 @@ class InterviewSessionIntegrationTest {
             jdbc.update("DELETE FROM interview_plans WHERE session_id IN (" + sessionsOfUser + ")");
             jdbc.update("DELETE FROM ai_job_outbox WHERE session_id IN (" + sessionsOfUser + ")");
             jdbc.update("DELETE FROM recordings WHERE session_id IN (" + sessionsOfUser + ")");
+            jdbc.update("DELETE FROM speech_metrics WHERE session_id IN (" + sessionsOfUser + ")");
             jdbc.update("DELETE FROM practice_logs WHERE user_id = ?", id);
             jdbc.update("DELETE FROM interview_sessions WHERE user_id = ?", id);
             jdbc.update("DELETE FROM applications WHERE user_id = ?", id);
             jdbc.update("DELETE FROM users WHERE id = ?", id);
         }
+        // 면접을 지운 뒤에 지운다(면접이 가리키는 카드는 FK가 막는다)
+        jdbc.update(
+                "DELETE FROM company_cards WHERE company_id IN"
+                        + " (SELECT id FROM companies WHERE corp_code = ?)",
+                CARD_CORP_CODE);
+        jdbc.update(
+                "DELETE FROM company_aliases WHERE company_id IN"
+                        + " (SELECT id FROM companies WHERE corp_code = ?)",
+                CARD_CORP_CODE);
+        jdbc.update("DELETE FROM companies WHERE corp_code = ?", CARD_CORP_CODE);
     }
 
     @Test
@@ -146,10 +161,62 @@ class InterviewSessionIntegrationTest {
                 .andExpect(jsonPath("$.planProgress").value(0))
                 .andExpect(jsonPath("$.currentQuestion").doesNotExist())
                 .andExpect(jsonPath("$.leveledUp").doesNotExist());
-        // 면접에 쓴 지원서는 지울 수 없다
+        // 면접에 쓴 지원서도 지울 수 있고, 지워도(소프트 삭제) 그 지원서로 만든 면접은 그대로 조회된다
         mvc.perform(as(user, delete("/api/v1/applications/" + application)))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("APPLICATION_IN_USE"));
+                .andExpect(status().isNoContent());
+        mvc.perform(as(user, get("/api/v1/interview-sessions/" + sessionId)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.companyName").value("○○전자"));
+    }
+
+    // 기준: AI 명세 1.3 persona(오리 면접관 DUCK도 면접을 만들 때 고르고 PLAN에 담는다)
+    @Test
+    void createAcceptsDuckPersonaAndSendsItWithPlan() throws Exception {
+        long user = newUser();
+
+        String body =
+                mvc.perform(createRequest(user, newApplication(user), "CHAT", "DUCK"))
+                        .andExpect(status().isCreated())
+                        .andExpect(jsonPath("$.persona").value("DUCK"))
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+        long sessionId = json.readTree(body).path("id").asLong();
+
+        verify(queue)
+                .push(
+                        argThat(
+                                job ->
+                                        Long.valueOf(sessionId).equals(job.get("sessionId"))
+                                                && "DUCK".equals(job.get("persona"))));
+    }
+
+    // 기준: ERD 회사카드(면접을 만들 때 지원서 회사명으로 찾은 최신 카드를 면접에 남기고 PLAN에 담는다), AI 명세 8장
+    @Test
+    void createKeepsCompanyCardAndSendsItWithPlan() throws Exception {
+        long cardId = companyCard("테스트에이삼공일", "{\"corp_code\": \"" + CARD_CORP_CODE + "\"}");
+        long user = newUser();
+        long withCard = newApplication(user, "(주) 테스트 에이삼공일");
+        long withoutCard = newApplication(user, "카드없는회사에이삼공일");
+
+        long sessionId = create(user, withCard);
+        long noCardSessionId = create(user, withoutCard);
+
+        assertThat(companyCardOf(sessionId)).isEqualTo(cardId);
+        assertThat(companyCardOf(noCardSessionId)).isNull();
+        verify(queue)
+                .push(
+                        argThat(
+                                job ->
+                                        Long.valueOf(sessionId).equals(job.get("sessionId"))
+                                                && Map.of("corp_code", CARD_CORP_CODE)
+                                                        .equals(job.get("companyCard"))));
+        verify(queue)
+                .push(
+                        argThat(
+                                job ->
+                                        Long.valueOf(noCardSessionId).equals(job.get("sessionId"))
+                                                && !job.containsKey("companyCard")));
     }
 
     @Test
@@ -265,6 +332,38 @@ class InterviewSessionIntegrationTest {
         mvc.perform(as(user, idempotent(post(start))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
+    }
+
+    @Test
+    void startFailedCanOnlyBeStartedAgain() throws Exception {
+        long user = newUser();
+        long sessionId = create(user, newApplication(user));
+        planReady(sessionId);
+        String base = "/api/v1/interview-sessions/" + sessionId;
+        mvc.perform(as(user, idempotent(post(base + "/start")))).andExpect(status().isOk());
+        // 에이전트가 배정을 거절했다(assignment.rejected, AiResultServiceTest)
+        jdbc.update(
+                "UPDATE interview_sessions SET status = 'START_FAILED' WHERE id = ?", sessionId);
+
+        mvc.perform(as(user, get(base)))
+                .andExpect(jsonPath("$.status").value("START_FAILED"))
+                .andExpect(jsonPath("$.planStatus").value("READY"));
+        for (MockHttpServletRequestBuilder request :
+                new MockHttpServletRequestBuilder[] {
+                    get(base + "/questions/current"),
+                    post(base + "/room-token"),
+                    idempotent(post(base + "/end"))
+                }) {
+            mvc.perform(as(user, request))
+                    .andExpect(status().isConflict())
+                    .andExpect(jsonPath("$.code").value("INVALID_SESSION_STATE"));
+        }
+
+        mvc.perform(as(user, idempotent(post(base + "/start"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("IN_PROGRESS"))
+                .andExpect(jsonPath("$.room.token").value("token-" + sessionId));
+        verify(rooms, times(2)).open(eq(sessionId), eq(true), any());
     }
 
     @Test
@@ -613,6 +712,68 @@ class InterviewSessionIntegrationTest {
         assertThat(recordingStatuses(sessionId)).isEmpty();
     }
 
+    // 기준: API 명세 5.8 본문 gazeRatio(화면이 브라우저에서 잰 시선 비율, 결과가 나오는 화상 면접만 저장)
+    @Test
+    void endVideoWithGazeRatioSavesItBeforeResult() throws Exception {
+        long user = newUser();
+        long sessionId = started(user, "VIDEO");
+        answer(sessionId, 1);
+
+        mvc.perform(end(user, sessionId, "{\"gazeRatio\": 72.456}"))
+                .andExpect(status().isAccepted());
+
+        // 말하기 지표는 결과가 나올 때 채운다
+        assertThat(
+                        jdbc.queryForMap(
+                                "SELECT gaze_ratio, filler_per_min FROM speech_metrics WHERE"
+                                        + " session_id = ?",
+                                sessionId))
+                .containsEntry("gaze_ratio", new BigDecimal("72.46"))
+                .containsEntry("filler_per_min", null);
+    }
+
+    @Test
+    void gazeRatioIsIgnoredWithoutVideoResult() throws Exception {
+        long user = newUser();
+        long chat = started(user, "CHAT");
+        mvc.perform(submit(user, chat, currentQuestionId(user, chat), text("답")))
+                .andExpect(status().isAccepted());
+        long unanswered = started(user, "VIDEO");
+
+        mvc.perform(end(user, chat, "{\"gazeRatio\": 50}")).andExpect(status().isAccepted());
+        mvc.perform(end(user, unanswered, "{\"gazeRatio\": 50}")).andExpect(status().isOk());
+
+        assertThat(speechMetricCount(chat) + speechMetricCount(unanswered)).isZero();
+    }
+
+    @Test
+    void gazeRatioOutOfRangeIsRejected() throws Exception {
+        long user = newUser();
+        long sessionId = started(user, "VIDEO");
+        answer(sessionId, 1);
+
+        for (String body : List.of("{\"gazeRatio\": 100.01}", "{\"gazeRatio\": -1}")) {
+            mvc.perform(end(user, sessionId, body))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
+        }
+        assertThat(sessions.findById(sessionId).orElseThrow().getStatus())
+                .isEqualTo(SessionStatus.IN_PROGRESS);
+    }
+
+    private MockHttpServletRequestBuilder end(long userId, long sessionId, String body) {
+        return as(userId, idempotent(post("/api/v1/interview-sessions/" + sessionId + "/end")))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body);
+    }
+
+    private int speechMetricCount(long sessionId) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM speech_metrics WHERE session_id = ?",
+                Integer.class,
+                sessionId);
+    }
+
     private List<String> recordingStatuses(long sessionId) {
         return jdbc.queryForList(
                 "SELECT status FROM recordings WHERE session_id = ?", String.class, sessionId);
@@ -799,13 +960,18 @@ class InterviewSessionIntegrationTest {
 
     private MockHttpServletRequestBuilder createRequest(
             long userId, long applicationId, String mode) {
+        return createRequest(userId, applicationId, mode, "DEVIL");
+    }
+
+    private MockHttpServletRequestBuilder createRequest(
+            long userId, long applicationId, String mode, String persona) {
         return as(userId, idempotent(post("/api/v1/interview-sessions")))
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                         json.writeValueAsString(
                                 Map.of(
                                         "applicationId", applicationId,
-                                        "persona", "DEVIL",
+                                        "persona", persona,
                                         "mode", mode)));
     }
 
@@ -833,7 +999,9 @@ class InterviewSessionIntegrationTest {
     // 5.7이 할 일(다음 질문 내기·답변 저장)을 직접 한다
     private void ask(long sessionId, int seq) {
         InterviewSession session = sessions.findById(sessionId).orElseThrow();
-        questions.saveAndFlush(new InterviewQuestion(session, seq, "질문" + seq));
+        questions.saveAndFlush(
+                new InterviewQuestion(
+                        session, seq, "질문" + seq, "기준" + seq, null, null, OffsetDateTime.now()));
     }
 
     private void answer(long sessionId, int seq) {
@@ -856,10 +1024,44 @@ class InterviewSessionIntegrationTest {
     }
 
     private long newApplication(long userId) {
+        return newApplication(userId, "○○전자");
+    }
+
+    private long newApplication(long userId, String companyName) {
         return applications
                 .saveAndFlush(
-                        new Application(users.getReferenceById(userId), "○○전자", "백엔드 개발자", "저는…"))
+                        new Application(users.getReferenceById(userId), companyName, "백엔드 개발자"))
                 .getId();
+    }
+
+    // 적재(CompanyCardImporter)가 넣은 것처럼 회사 · 별칭 · 최신 카드를 넣고 카드 id를 준다
+    private long companyCard(String alias, String cardJson) {
+        long companyId =
+                jdbc.queryForObject(
+                        "INSERT INTO companies (corp_code, name, is_listed, created_at, updated_at)"
+                                + " VALUES (?, ?, true, now(), now()) RETURNING id",
+                        Long.class,
+                        CARD_CORP_CODE,
+                        alias);
+        jdbc.update(
+                "INSERT INTO company_aliases (company_id, alias, created_at) VALUES (?, ?, now())",
+                companyId,
+                alias);
+        return jdbc.queryForObject(
+                "INSERT INTO company_cards (company_id, card, content_hash, generated_at,"
+                        + " is_current, created_at) VALUES (?, CAST(? AS jsonb), ?, DATE"
+                        + " '2026-10-30', true, now()) RETURNING id",
+                Long.class,
+                companyId,
+                cardJson,
+                "4".repeat(64));
+    }
+
+    private Long companyCardOf(long sessionId) {
+        return jdbc.queryForObject(
+                "SELECT company_card_id FROM interview_sessions WHERE id = ?",
+                Long.class,
+                sessionId);
     }
 
     private static MockHttpServletRequestBuilder idempotent(MockHttpServletRequestBuilder request) {

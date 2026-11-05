@@ -1,9 +1,12 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 
+from app.common.cover_letter import CoverLetterItem
 from app.common.gms import GmsBadOutputError, GmsUnavailableError
+from app.common.session import Persona
 from app.interview.plan.claims import build_claim_messages, split_sentences
 from app.interview.plan.generate import extract_claims, generate_questions
 from app.interview.plan.llm import PlanFailedError, PlanOutputError
@@ -31,12 +34,23 @@ UNSUPPORTED_CLAIMS = {
 REQUESTED_AT = datetime(2026, 10, 22, 14, 3, 13, tzinfo=timezone(timedelta(hours=9)))
 
 
-def five(**claim_ids: str) -> dict[str, Any]:
+def target(claim_id: str, criterion: str = "실행·성과") -> dict[str, str]:
+    return {"claimId": claim_id, "criterion": criterion, "evidence": "자기소개서 표현"}
+
+
+# JOB은 개발자 면접관(COFFEE_CHAT)이므로 실무면접 기준을 사용한다(AI 명세 2장)
+TARGETS = [target("c1"), target("c2", "전문성·성장")]
+
+
+def five(targets: list[dict[str, str]] | None = None, **claim_ids: str) -> dict[str, Any]:
     """seq 1~5 질문.
 
     키워드 q3="c9"처럼 특정 질문의 claimId만 변경한다.
     """
-    return {"questions": [question(seq, claim_ids.get(f"q{seq}", "c1")) for seq in range(1, 6)]}
+    return {
+        "targetClaims": TARGETS if targets is None else targets,
+        "questions": [question(seq, claim_ids.get(f"q{seq}", "c1")) for seq in range(1, 6)],
+    }
 
 
 def regenerated(claim_id: str = "c2", seq: Any = 9) -> dict[str, Any]:
@@ -63,7 +77,7 @@ def test_extract_retries_once_after_broken_output(broken: Any) -> None:
     chat = FakeChat([broken, GOOD_CLAIMS])
 
     assert len(extract_claims(chat, JOB).claims) == 1
-    sentences = split_sentences(JOB.cover_letter)
+    sentences = split_sentences(JOB.cover_letter_items)
     assert chat.calls == [build_claim_messages(JOB, sentences)] * 2
 
 
@@ -109,15 +123,18 @@ def test_extract_keeps_half_claim_from_live_cover_letter(text: str) -> None:
         requested_at=REQUESTED_AT,
         company_name="○○전자",
         job_title="백엔드 개발자",
-        cover_letter=(
-            "[지원 동기]\n"
-            "대용량 트래픽을 안정적으로 처리하는 백엔드 개발자가 되고 싶어 지원했습니다.\n"
-            "[프로젝트 경험]\n"
-            "교내 수강신청 서비스에서 조회 API 응답이 3초 걸리는 문제가 있었습니다. "
-            "실행 계획을 분석해 복합 인덱스를 추가했고 응답 시간을 40% 줄였습니다. "
-            "또한 Redis 캐시를 도입해 피크 시간 DB 부하를 절반으로 낮췄습니다.\n"
-            "[협업]\n"
-            "4명 팀에서 코드 리뷰 규칙을 만들어 배포 오류를 줄였습니다."
+        cover_letter_items=(
+            CoverLetterItem(
+                "지원 동기",
+                "대용량 트래픽을 안정적으로 처리하는 백엔드 개발자가 되고 싶어 지원했습니다.",
+            ),
+            CoverLetterItem(
+                "프로젝트 경험",
+                "교내 수강신청 서비스에서 조회 API 응답이 3초 걸리는 문제가 있었습니다. "
+                "실행 계획을 분석해 복합 인덱스를 추가했고 응답 시간을 40% 줄였습니다. "
+                "또한 Redis 캐시를 도입해 피크 시간 DB 부하를 절반으로 낮췄습니다.",
+            ),
+            CoverLetterItem("협업", "4명 팀에서 코드 리뷰 규칙을 만들어 배포 오류를 줄였습니다."),
         ),
     )
     content = {
@@ -156,7 +173,7 @@ def test_check_question_set_rejects_count_or_seq(seqs: tuple[int, ...]) -> None:
 
 
 def test_generate_returns_five_questions_in_seq_order() -> None:
-    shuffled = {"questions": [question(seq) for seq in (5, 4, 3, 2, 1)]}
+    shuffled = {"targetClaims": TARGETS, "questions": [question(seq) for seq in (5, 4, 3, 2, 1)]}
     chat = FakeChat([shuffled])
 
     result = generate_questions(chat, JOB, CLAIMS)
@@ -169,14 +186,18 @@ def test_generate_returns_five_questions_in_seq_order() -> None:
 @pytest.mark.parametrize(
     "broken",
     [
-        {"questions": [question(seq) for seq in range(1, 5)]},
-        {"questions": [question(seq) for seq in range(1, 7)]},
-        {"questions": [question(seq) for seq in (1, 1, 2, 3, 4)]},
-        {"questions": [question(1), "질문"]},
+        {"targetClaims": TARGETS, "questions": [question(seq) for seq in range(1, 5)]},
+        {"targetClaims": TARGETS, "questions": [question(seq) for seq in range(1, 7)]},
+        {"targetClaims": TARGETS, "questions": [question(seq) for seq in (1, 1, 2, 3, 4)]},
+        {"targetClaims": TARGETS, "questions": [question(1), "질문"]},
+        {"questions": five()["questions"]},
+        {**five(), "targetClaims": [{"claimId": "c1", "criterion": "실행·성과"}]},
+        {**five(), "targetClaims": ["c1"]},
         GmsBadOutputError("JSON 아님"),
     ],
 )
 def test_generate_retries_once_when_not_five_or_not_json(broken: Any) -> None:
+    """질문 수·seq가 틀리거나 대상 주장(targetClaims) 형식이 깨지면 1회 재시도한다."""
     chat = FakeChat([broken, five()])
 
     assert len(generate_questions(chat, JOB, CLAIMS).questions) == 5
@@ -184,7 +205,7 @@ def test_generate_retries_once_when_not_five_or_not_json(broken: Any) -> None:
 
 
 def test_generate_fails_when_still_not_five_after_retry() -> None:
-    four = {"questions": [question(seq) for seq in range(1, 5)]}
+    four = {"targetClaims": TARGETS, "questions": [question(seq) for seq in range(1, 5)]}
     chat = FakeChat([four, four, five()])
 
     with pytest.raises(PlanFailedError):
@@ -250,3 +271,154 @@ def test_fails_when_regenerated_question_is_still_wrong(second: Any) -> None:
     with pytest.raises(PlanFailedError):
         generate_questions(chat, JOB, CLAIMS)
     assert len(chat.calls) == 2
+
+
+# 면접관 기준이 드러난 주장(targetClaims)
+
+
+def test_regenerates_question_on_claim_without_interviewer_criterion() -> None:
+    """GMS가 기준이 드러났다고 고르지 않은 주장의 질문은 고른 주장만으로 다시 생성한다."""
+    chat = FakeChat([five([target("c2", "전문성·성장")], q3="c2"), *[regenerated("c2")] * 4])
+
+    result = generate_questions(chat, JOB, CLAIMS)
+
+    assert chat.calls[1:] == [
+        build_regenerate_messages(JOB, CLAIMS[1:], seq) for seq in (1, 2, 4, 5)
+    ]
+    assert [q.claim_id for q in result.questions] == ["c2"] * 5
+
+
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        target("c1", "협력·소통"),
+        target("c1", "기술 역량"),
+        target("c9", "실행·성과"),
+    ],
+)
+def test_ignores_target_with_other_criterion_or_unknown_claim(wrong: dict[str, str]) -> None:
+    """다른 면접관의 기준, 없는 기준 이름, 없는 주장 id로 고른 주장은 사용하지 않는다."""
+    chat = FakeChat([five([wrong, target("c2", "전문성·성장")], q1="c2"), *[regenerated("c2")] * 4])
+
+    result = generate_questions(chat, JOB, CLAIMS)
+
+    assert len(chat.calls) == 5
+    assert [q.claim_id for q in result.questions] == ["c2"] * 5
+
+
+def test_accepts_target_listing_several_criteria() -> None:
+    """기준을 쉼표로 여러 개 작성해도 그중 하나가 면접관 기준이면 그 주장을 사용한다."""
+    chat = FakeChat([five([target("c1", "협력·소통, 실행·성과"), target("c2", "전문성·성장")])])
+
+    result = generate_questions(chat, JOB, CLAIMS)
+
+    assert len(chat.calls) == 1
+    assert [q.claim_id for q in result.questions] == ["c1"] * 5
+
+
+def test_uses_all_claims_when_no_claim_shows_interviewer_criterion() -> None:
+    """면접 종류와 맞지 않는 자기소개서여도 플랜 생성이 실패하지 않도록 모든 주장을 사용한다."""
+    chat = FakeChat([five([], q2="c2")])
+
+    result = generate_questions(chat, JOB, CLAIMS)
+
+    assert len(chat.calls) == 1
+    assert [q.claim_id for q in result.questions] == ["c1", "c2", "c1", "c1", "c1"]
+
+
+def test_devil_uses_executive_criteria_for_targets() -> None:
+    devil = replace(JOB, persona=Persona.DEVIL)
+    chat = FakeChat(
+        [five([target("c1", "협력·소통"), target("c2", "실행·성과")], q2="c2"), regenerated("c1")]
+    )
+
+    result = generate_questions(chat, devil, CLAIMS)
+
+    assert chat.calls[1] == build_regenerate_messages(devil, CLAIMS[:1], 2)
+    assert [q.claim_id for q in result.questions] == ["c1"] * 5
+
+
+# 회사 정보 연결(AI 명세 2장 회사 카드 사용). JOB은 개발자 면접관이므로 사업 방향·시장을 사용한다.
+# 회사 항목은 co1부터 번호를 매긴다(co1 해외 결제 확대, co2 점유율 1위)
+CARD = {"direction": [{"summary": "해외 결제 확대"}], "market": [{"summary": "점유율 1위"}]}
+CARD_JOB = replace(JOB, company_card=CARD)
+DEVIL_CARD_JOB = replace(JOB, persona=Persona.DEVIL, company_card={"talent": [{"title": "해결"}]})
+
+
+def linked(*items: str) -> dict[str, Any]:
+    """앞 질문부터 순서대로 companyItem을 채운 질문 5개."""
+    reply = five()
+    for question_item, company_item in zip(reply["questions"], items, strict=False):
+        question_item["companyItem"] = company_item
+    return reply
+
+
+@pytest.mark.parametrize("items", [(), ("co1",), ("co1", "co2"), ("co1", "")])
+def test_practical_interview_accepts_zero_to_two_company_links(items: tuple[str, ...]) -> None:
+    chat = FakeChat([linked(*items)])
+
+    result = generate_questions(chat, CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 1
+    assert [q.company_item for q in result.questions[: len(items)]] == [i or None for i in items]
+
+
+def test_duck_interview_accepts_no_company_link() -> None:
+    """오리 면접관은 회사 정보 연결을 강제하지 않는다(AI 명세 2장, 0~2개)."""
+    duck = replace(CARD_JOB, persona=Persona.DUCK)
+    chat = FakeChat([linked()])
+
+    generate_questions(chat, duck, CLAIMS)
+
+    assert len(chat.calls) == 1
+
+
+def test_executive_interview_accepts_one_company_link() -> None:
+    chat = FakeChat([linked("co1")])
+
+    generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 1
+
+
+def test_executive_interview_without_company_link_is_retried() -> None:
+    chat = FakeChat([linked(), linked("co1")])
+
+    generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(linked("co1", "co2", "co1"), id="three-links"),
+        pytest.param(linked("co3"), id="item-not-in-card"),
+        pytest.param(linked("해외 결제 확대"), id="item-name-instead-of-id"),
+    ],
+)
+def test_wrong_company_links_are_retried_once(first: dict[str, Any]) -> None:
+    chat = FakeChat([first, linked("co1")])
+
+    generate_questions(chat, CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 2
+
+
+def test_company_link_without_card_is_retried() -> None:
+    """카드가 없는데 회사 항목을 연결했다면 주어지지 않은 회사 정보를 전제로 한 질문이다."""
+    chat = FakeChat([linked("co1"), five()])
+
+    generate_questions(chat, JOB, CLAIMS)
+
+    assert len(chat.calls) == 2
+
+
+def test_last_attempt_keeps_questions_with_wrong_company_links() -> None:
+    """회사 정보 연결이 어긋나도 플랜 생성 전체가 실패하지 않도록 마지막 시도는 그대로 사용한다."""
+    chat = FakeChat([linked(), linked()])
+
+    result = generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 2
+    assert all(q.company_item is None for q in result.questions)

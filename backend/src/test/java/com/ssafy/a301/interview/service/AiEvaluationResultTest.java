@@ -28,6 +28,7 @@ import com.ssafy.a301.interview.repository.SessionScoreRepository;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import com.ssafy.a301.user.domain.User;
 import jakarta.persistence.EntityManager;
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -124,6 +125,40 @@ class AiEvaluationResultTest {
 
         // 같은 결과가 다시 오면 버린다
         assertThat(results.handle(json(message))).isEqualTo(Outcome.DISCARDED);
+    }
+
+    // 기준: API 명세 5.8 gazeRatio. 시선 비율은 AI 결과가 아니라 5.8에서 먼저 저장되므로 결과를 쓸 때 잃지 않는다
+    @Test
+    void gazeRatioFromEndIsKeptWhenResultIsSaved() {
+        InterviewSession withMetrics = gazeOnly(analyzing(InterviewMode.VIDEO, 1));
+        InterviewSession withoutMetrics = gazeOnly(analyzing(InterviewMode.VIDEO, 1));
+        Map<String, Object> message = completed(withMetrics, JOB_ID, answersOf(withMetrics));
+        message.put("speechMetrics", Map.of("fillerPerMin", 3.0));
+
+        assertThat(results.handle(json(message))).isEqualTo(Outcome.SAVED);
+        assertThat(
+                        results.handle(
+                                json(completed(withoutMetrics, JOB_ID, answersOf(withoutMetrics)))))
+                .isEqualTo(Outcome.SAVED);
+        em.flush();
+        em.clear();
+
+        SpeechMetric metric = em.find(SpeechMetric.class, withMetrics.getId());
+        assertThat(metric.getFillerPerMin()).isEqualByComparingTo("3.00");
+        assertThat(metric.getGazeRatio()).isEqualByComparingTo("72.46");
+        // AI가 말하기 지표를 보내지 않아도 시선 비율은 남는다
+        assertThat(em.find(SpeechMetric.class, withoutMetrics.getId()).getGazeRatio())
+                .isEqualByComparingTo("72.46");
+    }
+
+    private InterviewSession gazeOnly(InterviewSession session) {
+        SpeechMetric metric = new SpeechMetric(session, null, null, null, null, null);
+        metric.recordGazeRatio(new BigDecimal("72.46"));
+        em.persist(metric);
+        em.flush();
+        // 실제로는 5.8과 결과 저장이 다른 트랜잭션이다
+        em.clear();
+        return session;
     }
 
     @Test
@@ -228,6 +263,66 @@ class AiEvaluationResultTest {
                 .satisfies(r -> assertThat(r.getStatus()).isEqualTo(RecordingStatus.READY));
     }
 
+    // 기준: AI 명세 7장 · BE 설계 처리 순서 11(READY로 바꿀 때 영상 0초 시각을 저장한다. 이어 붙여 합쳤으면 null)
+    @Test
+    void mergedRecordingKeepsRecordingStartedAt() {
+        InterviewSession merging = analyzing(InterviewMode.VIDEO, 1);
+        em.persist(Recording.mergingSessionVideo(merging));
+        InterviewSession withoutRow = analyzing(InterviewMode.VIDEO, 1);
+        InterviewSession appended = analyzing(InterviewMode.VIDEO, 1);
+        em.persist(Recording.mergingSessionVideo(appended));
+
+        assertThat(results.handle(merged(merging, "2026-11-04T10:00:03.250+09:00")))
+                .isEqualTo(Outcome.SAVED);
+        assertThat(results.handle(merged(withoutRow, "2026-11-04T10:00:04.500+09:00")))
+                .isEqualTo(Outcome.SAVED);
+        assertThat(results.handle(merged(appended, null))).isEqualTo(Outcome.SAVED);
+        // DB에 저장한 값을 읽는다
+        em.flush();
+        em.clear();
+
+        assertThat(sessionVideos(merging))
+                .singleElement()
+                .satisfies(
+                        r ->
+                                assertThat(r.getRecordingStartedAt())
+                                        .isAtSameInstantAs(
+                                                OffsetDateTime.parse(
+                                                        "2026-11-04T10:00:03.250+09:00")));
+        assertThat(sessionVideos(withoutRow))
+                .singleElement()
+                .satisfies(
+                        r ->
+                                assertThat(r.getRecordingStartedAt())
+                                        .isAtSameInstantAs(
+                                                OffsetDateTime.parse(
+                                                        "2026-11-04T10:00:04.500+09:00")));
+        assertThat(sessionVideos(appended))
+                .singleElement()
+                .satisfies(r -> assertThat(r.getRecordingStartedAt()).isNull());
+    }
+
+    @Test
+    void mergedAgainAfterReadyKeepsFirstRecordingStartedAt() {
+        // 이미 READY이면 버리므로 늦게 온 같은 결과가 0초 시각을 바꾸지 않는다
+        InterviewSession session = analyzing(InterviewMode.VIDEO, 1);
+        em.persist(Recording.mergingSessionVideo(session));
+        results.handle(merged(session, "2026-11-04T10:00:03.250+09:00"));
+
+        assertThat(results.handle(merged(session, "2026-11-04T10:09:00.000+09:00")))
+                .isEqualTo(Outcome.DISCARDED);
+        em.flush();
+        em.clear();
+        assertThat(sessionVideos(session))
+                .singleElement()
+                .satisfies(
+                        r ->
+                                assertThat(r.getRecordingStartedAt())
+                                        .isAtSameInstantAs(
+                                                OffsetDateTime.parse(
+                                                        "2026-11-04T10:00:03.250+09:00")));
+    }
+
     @Test
     void mergeFailedChangesMergingToFailed() {
         InterviewSession session = analyzing(InterviewMode.VIDEO, 1);
@@ -307,7 +402,7 @@ class AiEvaluationResultTest {
     private InterviewSession analyzing(InterviewMode mode, int answerCount) {
         User user = new User("ai-eval-" + UUID.randomUUID() + "@example.com", "hash", "결과");
         em.persist(user);
-        Application application = new Application(user, "○○전자", "백엔드 개발자", "저는…");
+        Application application = new Application(user, "○○전자", "백엔드 개발자");
         em.persist(application);
         InterviewSession session = new InterviewSession(user, application, Persona.DEVIL, mode);
         em.persist(session);
@@ -322,6 +417,7 @@ class AiEvaluationResultTest {
                                     "답" + seq,
                                     List.of(new AnswerToken("답", 0, 200)),
                                     new AnswerSpeech(10.0, 5.0),
+                                    null,
                                     OffsetDateTime.now())
                             : new Answer(question, InputType.TEXT, "답" + seq));
         }
@@ -427,7 +523,18 @@ class AiEvaluationResultTest {
     }
 
     private static String merged(long sessionId, String objectKey) {
-        return json(
+        return json(mergedMessage(sessionId, objectKey));
+    }
+
+    private static String merged(InterviewSession session, String recordingStartedAt) {
+        Map<String, Object> message =
+                mergedMessage(session.getId(), Recording.sessionVideoKey(session.getId()));
+        message.put("recordingStartedAt", recordingStartedAt);
+        return json(message);
+    }
+
+    private static Map<String, Object> mergedMessage(long sessionId, String objectKey) {
+        return new LinkedHashMap<>(
                 Map.of(
                         "type",
                         "recording.merged",

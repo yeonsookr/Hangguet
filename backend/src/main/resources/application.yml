@@ -7,6 +7,11 @@ server:
 spring:
   application:
     name: a301
+  task:
+    scheduling:
+      pool:
+        # 주기 작업이 서로 기다리지 않게 한다(기본 1개). 연습 알림의 카카오 호출이 길어져도 AI 작업 재발행(5초마다)이 밀리지 않는다
+        size: 4
   jackson:
     # 일시는 한국 시간 오프셋(+09:00)으로 내보낸다(목 서버와 같음)
     time-zone: Asia/Seoul
@@ -43,6 +48,25 @@ auth:
   access-ttl: 9h
   refresh-ttl: 30d
 
+# 소셜 로그인(API 명세 1.6 · 1.7). 키는 환경 변수로만 받는다. 클라이언트 id가 없으면 그 로그인은 503 SOCIAL_LOGIN_UNAVAILABLE
+oauth:
+  # 처음 로그인한 사람이 약관에 동의(1.7)할 때까지 가입 정보를 맡아 두는 시간
+  signup-token-ttl: 10m
+  # 제공자 서버 연결·응답 최대 시간. 넘으면 503 SOCIAL_LOGIN_UNAVAILABLE
+  timeout: 5s
+  kakao:
+    # 카카오 앱 REST API 키와 클라이언트 시크릿(카카오 로그인 > 보안에서 켰을 때만)
+    client-id: ${KAKAO_CLIENT_ID:}
+    client-secret: ${KAKAO_CLIENT_SECRET:}
+    # 받을 수 있는 redirectUri(쉼표로 구분). FE 콜백 주소이며 카카오 앱 Redirect URI에도 등록해야 한다
+    redirect-uris: ${KAKAO_REDIRECT_URIS:}
+  google:
+    # 구글 OAuth 클라이언트 ID와 보안 비밀번호(웹 애플리케이션). 둘 다 있어야 한다
+    client-id: ${GOOGLE_CLIENT_ID:}
+    client-secret: ${GOOGLE_CLIENT_SECRET:}
+    # 받을 수 있는 redirectUri(쉼표로 구분). FE 콜백 주소이며 구글 클라이언트의 승인된 리디렉션 URI에도 등록해야 한다
+    redirect-uris: ${GOOGLE_REDIRECT_URIS:}
+
 # 관리 페이지 관리자 계정. 셋 다 있고 같은 아이디가 없으면 기동할 때 만든다(가입 API 없음)
 admin:
   bootstrap:
@@ -75,7 +99,7 @@ livekit:
 
 # 같은 Idempotency-Key 요청이 처리 중일 때 끝나기를 기다리는 최대 시간. 넘으면 409 IDEMPOTENCY_KEY_REUSED
 idempotency:
-  # 같은 요청이 처리 중이면 기다리는 최대 시간. 5.4가 면접방을 여는 최대 시간(15초)보다 길게 둔다.
+  # 같은 요청이 처리 중이면 기다리는 최대 시간. 5.4 · 10.7이 면접방을 여는 최대 시간(15초)보다 길게 둔다.
   # 짧으면 처리 중인데 409를 받은 화면이 새 키로 다시 보낸다
   wait-timeout: 20s
 
@@ -91,6 +115,22 @@ ai-job:
 ai-result:
   consumer-enabled: true
   retry-delay: 5s
+
+# 그룹 면접(docs/그룹면접-설계.md). 모두 임시 값이다
+group:
+  # 대기 중인 그룹을 만든 지 이 시간이 지나면 조회 때 취소한다
+  waiting-expiry: 1h
+  # 방장이 대기실 조회(10.4)를 이 시간 넘게 멈추면 다른 참가자의 조회 때 방장을 넘긴다
+  lobby-host-timeout: 10s
+  # 시작(10.7) 뒤 에이전트가 이 시간 안에 첫 질문을 시작하지 않으면 정체로 본다(docs/그룹면접-설계.md 5.2, 임시 값)
+  asking-timeout: 20s
+
+# 회사 카드 적재(docs/ERD-회사카드.md). 파이프라인이 카드를 올리는 공용 버킷(개발·운영 같은 버킷)의 manifest를 매시 정각에 확인한다.
+# 버킷이 없으면(로컬·테스트) 적재하지 않는다. 읽기는 storage.s3와 같은 앱 키·리전을 쓴다
+company-card:
+  bucket: ${COMPANY_S3_BUCKET:}
+  # 최신이 아닌 카드는 이 기간이 지나고 어느 면접도 쓰지 않으면 지운다
+  keep: 30d
 
 # 자격 증명은 AWS 기본 공급자(AWS_ACCESS_KEY_ID·AWS_SECRET_ACCESS_KEY 환경 변수 등)에서 읽는다.
 storage:

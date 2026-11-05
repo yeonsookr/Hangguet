@@ -2,18 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from livekit import rtc
-from livekit.agents import AutoSubscribe
+from livekit.agents import AgentServer, AutoSubscribe
 
+from app.agent.answer_capture import CapturedAnswer
 from app.agent.assignment import parse_assignment
 from app.agent.jev import JevJudge
 from app.agent.main import (
+    RoomCapture,
     accept_request,
     audio_chunks,
+    create_server,
     entrypoint,
+    idle_process_options,
     job_assignment,
     main,
     question_speaker,
@@ -23,7 +28,8 @@ from app.agent.main import (
     transcribe_participant,
     transcribe_room,
 )
-from app.agent.stt import SttSettings
+from app.agent.stt import SttSettings, SttState
+from app.common.results import ResultPublishError, ResultType
 from app.common.settings import load_settings
 
 
@@ -109,16 +115,45 @@ def test_only_selected_participants_microphone_is_subscribed() -> None:
             assert not closed.is_set()
 
         with (
-            patch("app.agent.main.rtc.AudioStream.from_participant", return_value=stream),
+            patch(
+                "app.agent.main.rtc.AudioStream.from_participant", return_value=stream
+            ) as streams,
             patch("app.agent.main.SonioxSTT") as factory,
         ):
             factory.return_value.run = AsyncMock(side_effect=recognizing)
             factory.return_value.transcript.final_count = 0
             await transcribe_participant(ctx, closed, SttSettings(api_key="test"))
+        # 음성은 16kHz · 모노를 100ms 조각으로 받는다
+        assert streams.call_args.kwargs["sample_rate"] == 16000
+        assert streams.call_args.kwargs["frame_size_ms"] == 100
         assert mic.set_subscribed.call_count == 2
         camera.set_subscribed.assert_not_called()
         stream.aclose.assert_awaited_once()
         assert ctx.room.off.call_count == 2
+
+    asyncio.run(run())
+
+
+def test_answer_capture_reads_candidate_mic_in_100ms_chunks() -> None:
+    async def run() -> None:
+        room = Mock(remote_participants={"candidate": Mock()})
+        stream = Mock(aclose=AsyncMock())
+        with (
+            patch(
+                "app.agent.main.rtc.AudioStream.from_participant", return_value=stream
+            ) as streams,
+            patch("app.agent.main.TranscriptPublisher"),
+            patch("app.agent.main.AnswerCapture") as capture,
+        ):
+            captured = CapturedAnswer(datetime(2026, 11, 4, tzinfo=UTC), "답변", None, b"")
+            capture.return_value.run = AsyncMock(return_value=captured)
+            answer = await RoomCapture(
+                room, "candidate", SttSettings("test"), Mock(), Mock(), Mock()
+            ).run()
+        assert answer == captured
+        assert streams.call_args.kwargs["sample_rate"] == 16000
+        assert streams.call_args.kwargs["frame_size_ms"] == 100
+        stream.aclose.assert_awaited_once()
 
     asyncio.run(run())
 
@@ -294,6 +329,44 @@ def test_request_without_be_assignment_is_accepted(metadata: str | None) -> None
     request.reject.assert_not_awaited()
 
 
+def test_server_keeps_library_default_idle_processes() -> None:
+    """환경 변수가 없으면 미리 실행해 두는 프로세스 수를 지정하지 않는다.
+
+    0이면 라이브러리가 진행 중인 면접이 없을 때 준비 중인 면접 하나를 70% 부하로 추정해,
+    빈 서버에서 동시에 시작한 두 번째 면접의 배정을 거절한다.
+    """
+    assert server._num_idle_processes == AgentServer._default_num_idle_processes
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        pytest.param({}, {}, id="unset"),
+        pytest.param({"AGENT_IDLE_PROCESSES": ""}, {}, id="empty"),
+        pytest.param({"AGENT_IDLE_PROCESSES": "2"}, {"num_idle_processes": 2}, id="two"),
+        pytest.param({"AGENT_IDLE_PROCESSES": " 4 "}, {"num_idle_processes": 4}, id="spaces"),
+        pytest.param({"AGENT_IDLE_PROCESSES": "0"}, {"num_idle_processes": 0}, id="zero"),
+    ],
+)
+def test_idle_processes_come_from_environment(
+    env: dict[str, str], expected: dict[str, int]
+) -> None:
+    assert idle_process_options(env) == expected
+
+
+def test_server_uses_idle_processes_from_environment() -> None:
+    created = create_server({"AGENT_IDLE_PROCESSES": "2"})
+    assert created._num_idle_processes == 2
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "two", "２"])
+def test_invalid_idle_processes_stop_agent(value: str) -> None:
+    """잘못된 값으로 라이브러리 기본값을 조용히 사용하지 않도록 시작 단계에서 실패한다."""
+    env = {"AGENT_IDLE_PROCESSES": value}
+    with pytest.raises(ValueError, match="AGENT_IDLE_PROCESSES"):
+        idle_process_options(env)
+
+
 def test_request_with_valid_assignment_is_accepted() -> None:
     request = Mock(accept=AsyncMock(), reject=AsyncMock())
     request.job.metadata = ASSIGNMENT_JSON
@@ -303,20 +376,61 @@ def test_request_with_valid_assignment_is_accepted() -> None:
 
 
 @pytest.mark.parametrize(
-    "metadata",
+    ("metadata", "room", "session_id"),
     [
-        pytest.param("{broken", id="not json"),
-        pytest.param(json.dumps({"sessionId": 55}), id="missing fields"),
+        pytest.param("{broken", "interview-55", 55, id="not json"),
+        pytest.param(json.dumps({"sessionId": 56}), "interview-55", 56, id="missing fields"),
+        pytest.param(json.dumps({"sessionId": True}), "interview-55", 55, id="bool session id"),
     ],
 )
-def test_request_with_malformed_assignment_is_rejected_without_joining(metadata: str) -> None:
-    # 틀린 배정 정보로는 질문을 진행할 수 없으므로 방에 들어가지 않고,
-    # 같은 배정 정보로 다른 작업자가 다시 받지 않게 한다
+def test_request_with_malformed_assignment_is_rejected_and_reported(
+    metadata: str, room: str, session_id: int
+) -> None:
+    """틀린 배정 정보로는 질문을 진행할 수 없으므로 방에 들어가지 않고,
+    같은 배정 정보로 다른 작업자가 다시 받지 않게 하며 BE가 시작 실패로 처리하도록 알린다.
+
+    면접 id는 배정 정보에서 읽고, 읽지 못하면 방 이름에서 읽는다(AI 명세 6.5).
+    """
     request = Mock(accept=AsyncMock(), reject=AsyncMock())
     request.job.metadata = metadata
-    asyncio.run(accept_request(request))
+    request.room.name = room
+    results = Mock()
+    asyncio.run(accept_request(request, results=lambda: results))
     request.reject.assert_awaited_once_with(terminate=True)
     request.accept.assert_not_awaited()
+    results.publish.assert_called_once_with(
+        ResultType.ASSIGNMENT_REJECTED, session_id, {"reason": "INVALID_ASSIGNMENT"}
+    )
+
+
+def test_rejection_without_session_id_is_not_reported() -> None:
+    """어느 면접인지 알 수 없으면 전송할 수 없으므로 배정만 거절한다."""
+    request = Mock(accept=AsyncMock(), reject=AsyncMock())
+    request.job.metadata = "{broken"
+    request.room.name = "test-room"
+    results = Mock()
+    asyncio.run(accept_request(request, results=lambda: results))
+    request.reject.assert_awaited_once_with(terminate=True)
+    results.publish.assert_not_called()
+
+
+def test_rejection_report_failure_does_not_raise() -> None:
+    """결과 큐 전송이 재시도 후에도 실패해도 배정 거절은 끝난다."""
+    request = Mock(accept=AsyncMock(), reject=AsyncMock())
+    request.job.metadata = "{broken"
+    request.room.name = "interview-55"
+    results = Mock()
+    results.publish.side_effect = ResultPublishError("결과 메시지 전송 4회 실패")
+    asyncio.run(accept_request(request, results=lambda: results))
+    request.reject.assert_awaited_once_with(terminate=True)
+
+
+def test_valid_request_does_not_create_result_publisher() -> None:
+    request = Mock(accept=AsyncMock(), reject=AsyncMock())
+    request.job.metadata = ASSIGNMENT_JSON
+    results = Mock()
+    asyncio.run(accept_request(request, results=results))
+    results.assert_not_called()
 
 
 def test_room_without_be_assignment_does_not_ask_questions() -> None:
@@ -395,7 +509,7 @@ def test_question_speaker_uses_elevenlabs_key_and_result_queue(
     assignment = parse_assignment(ASSIGNMENT_JSON)
     with (
         patch("app.agent.main.QuestionSpeaker") as speaker,
-        patch("app.agent.main.create_redis") as redis,
+        patch("app.agent.main.create_publisher_redis") as redis,
     ):
         question_speaker(ctx, assignment)
     participant, given, tts, results = speaker.call_args.args
@@ -420,3 +534,19 @@ def test_reactions_are_skipped_without_jev_key() -> None:
     """Jev 키가 없으면 Jev 실패와 같이 리액션 없이 진행한다(AI 명세 6.5)."""
     assert reaction_judge(load_settings({})) is None
     assert isinstance(reaction_judge(load_settings({"JEV_API_KEY": "jev-key"})), JevJudge)
+
+
+def test_room_capture_resends_subtitles_and_forwards_stt_state() -> None:
+    """재연결에 성공하면 자막을 바로 다시 전송하고, 상태는 면접 진행에 그대로 전달한다."""
+    states: list[SttState] = []
+    with (
+        patch("app.agent.main.TranscriptPublisher") as publisher,
+        patch("app.agent.main.AnswerCapture") as capture,
+    ):
+        RoomCapture(Mock(), "candidate", SttSettings("test"), Mock(), Mock(), states.append)
+        on_stt_state = capture.call_args.kwargs["on_stt_state"]
+        on_stt_state(SttState.RECONNECTING)
+        publisher.return_value.reconnected.assert_not_called()
+        on_stt_state(SttState.RECONNECTED)
+        publisher.return_value.reconnected.assert_called_once_with()
+    assert states == [SttState.RECONNECTING, SttState.RECONNECTED]

@@ -41,17 +41,20 @@ export function ChatPanel({
   submissionLocked = false,
   onChatInput,
   inputQuestionSeq,
+  onSubmitStart,
 }: {
   sessionId: number;
   /** 답할 질문. 다음 질문을 기다리는 중이면 null */
   question: CurrentQuestion | null;
-  /** 답변이 저장됐을 때(이미 낸 답변 포함) 그 질문 순서. 에이전트에 [답변 완료]를 보낸다 */
-  onAnswered?: (seq: number) => void;
+  /** 답변이 저장됐을 때(이미 낸 답변 포함) 그 질문 순서와 낸 글. 에이전트에 [답변 완료]를 보낸다 */
+  onAnswered?: (seq: number, content: string) => void;
   /** 질문 음성 재생 중에는 입력을 유지하고 제출만 차단한다. */
   submissionLocked?: boolean;
   onChatInput?: (questionSeq: number, seq: number, text: string, pauseMs: number) => void;
   /** 표시 중인 질문의 순서(면접방 메시지). BE 질문 ID보다 먼저 오면 쓰기를 열고, 입력 신호를 이 질문으로 보낸다. */
   inputQuestionSeq?: number;
+  /** [답변 완료]로 5.7을 요청하는 때(오리 면접관은 이때 호응 효과음을 낸다, API 명세 면접방 메시지) */
+  onSubmitStart?: () => void;
 }) {
   const reduce = useReducedMotion();
   const setAnsweredQuestion = useInterviewStore((state) => state.setAnsweredQuestion);
@@ -116,6 +119,7 @@ export function ChatPanel({
         ? saved.key
         : crypto.randomUUID();
     answerKey.current = { questionId: question.id, content: values.content, key };
+    onSubmitStart?.();
 
     startSubmit(async () => {
       const result = await submitTextAnswer(sessionId, question.id, values, key);
@@ -134,7 +138,7 @@ export function ChatPanel({
       reset({ content: "" });
       requestAnimationFrame(fit);
       setAnsweredQuestion(question.id);
-      onAnswered?.(question.seq);
+      onAnswered?.(question.seq, values.content);
       if (result.isLastQuestion || (already && question.seq === TOTAL_QUESTIONS)) {
         endKey.current ??= crypto.randomUUID();
         const ended = await endSession(sessionId, endKey.current);
@@ -206,12 +210,13 @@ export function ChatPanel({
               {ANSWER_TEXT_MAX.toLocaleString()}
             </p>
           )}
+          {/* 보낼 수 없을 때(질문 음성 재생 중 · 내는 중 · 다음 질문 대기)는 흐리게 둔다(Figma S06-B-P 345:1799 Send 불투명도 40%) */}
           <button
             type="submit"
             aria-label="답변 보내기"
             disabled={disabled || !question || submissionLocked}
             aria-busy={pending || undefined}
-            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-brand-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed"
+            className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-full bg-brand-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Image src="/interview/icon-send.svg" alt="" width={20} height={20} />
           </button>

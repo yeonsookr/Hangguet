@@ -1,7 +1,8 @@
 # 운영 서버 Lightsail 배포 (이해준/deploy_plan)
 # 개발 서버(deploy/dev/compose.yml)와 같은 이름 · 같은 환경 변수로 띄우고, 이미지 출처와 키 값만 다르다.
 # CI(prod-deploy)가 Lightsail 러너에서 실행한다. 수동 실행: 레포 루트에서
-#   IMAGE_TAG=<커밋 SHA> <비밀값들> docker compose -f deploy/prod/compose.yml up -d
+#   IMAGE_TAG=<커밋 SHA> <비밀값들> <설정 해시들> docker compose -f deploy/prod/compose.yml up -d
+#   설정 해시까지 맞춰 넣어야 하므로 서버에서는 deploy.sh로 띄운다(deploy/prod/README.md 「배포」)
 # 외부 주소: https://hangguet.co.kr (FE), wss://rtc.hangguet.co.kr (LiveKit 시그널링), https://grafana.hangguet.co.kr
 # 외부 요청 경로: Cloudflare Tunnel(a301-prod-cloudflared) → a301-prod-nginx:80 · a301-prod-livekit:7880 · a301-prod-grafana:3000
 #   Tunnel의 호스트 이름 → 컨테이너 주소 연결은 Cloudflare 대시보드에 있다(배포 계획 5.1). 컨테이너 이름을 바꾸면 거기도 바꾼다.
@@ -14,6 +15,9 @@
 # - 이미지: Docker Hub 비공개 저장소 hanggeut/a301, 태그 be-·fe-·ai-·admin-<커밋 SHA>(배포 계획 8.1). IMAGE_TAG는 필수다.
 # - 비밀이 아닌 설정은 이 파일에 적는다.
 # - POSTGRES 비밀번호와 관리자 · Grafana 계정은 볼륨을 처음 만들 때만 적용된다. 나중에 바꾸면 각 서비스에서 직접 바꾼다.
+# - 설정 해시(A301_*_CONFIG_HASH): 설정 파일을 붙인 서비스 7개에 라벨 a301.config-hash로 붙인다. deploy.sh가 파일 내용으로 계산해 넣는다.
+#   파일만 바뀌면 compose 설정은 그대로라 up -d가 컨테이너를 그대로 두고, 프로세스는 기동할 때 읽은 예전 설정을 계속 쓴다.
+#   해시가 바뀐 서비스만 up -d가 다시 만든다(개발 서버 deploy/dev/monitoring과 같은 방식). 빠뜨리면 7개가 한꺼번에 다시 만들어지므로 필수로 둔다.
 #
 # 자원: 4코어 · 15GB 한 대에 모두 올리므로 컨테이너마다 상한을 둔다(배포 계획 3.2).
 # 헬스체크용 포트는 루프백에만 연다(BE 관리 18084, FE 18082, AI 18083). 나머지는 컨테이너 내부에서 확인한다.
@@ -25,7 +29,7 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
-# BE(입장 토큰 서명 · 녹화 요청)와 AI(면접방 에이전트)가 같이 쓰는 LiveKit 설정. 이름은 개발 서버와 같다.
+# BE(입장 토큰 서명 · 녹화 요청)와 AI(면접방 에이전트 · 녹화 작업자의 녹화 목록 조회)가 같이 쓰는 LiveKit 설정. 이름은 개발 서버와 같다.
 # 운영은 서버가 붙는 내부 주소(LIVEKIT_URL)와 브라우저에 알려 줄 주소(LIVEKIT_PUBLIC_URL)가 다르다(배포 계획 4.0).
 x-livekit-env: &livekit-env
   LIVEKIT_URL: ws://a301-prod-livekit:7880
@@ -64,7 +68,7 @@ x-ai-worker-redis-env: &ai-worker-redis-env
 # GMS 접속 값. 개발 서버와 같다
 x-gms-env: &gms-env
   LLM_CHAT_URL: https://gms.ssafy.io/gmsapi/api.openai.com/v1/chat/completions
-  LLM_MODEL: gpt-4.1-mini
+  LLM_MODEL: gpt-5.6-terra
   LLM_API_KEY: ${LLM_API_KEY:?LLM_API_KEY CI/CD variable is required}
 
 # 녹화 합치기: BE와 같은 버킷 · 앱 키(IAM a301-prod-app, 배포 계획 6.2)로 원본 트랙을 받고 합친 mp4를 올린다
@@ -157,6 +161,15 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:?AWS_SECRET_ACCESS_KEY CI/CD variable is required}
       S3_BUCKET: hanggeut-a301-prod
       AWS_REGION: ap-northeast-2
+      # 회사 카드 공용 버킷(docs/ERD-회사카드.md). 개발과 같은 버킷을 읽어 운영 DB에 넣는다. 앱 키(a301-prod-app)에 읽기 권한 필요
+      COMPANY_S3_BUCKET: hanggeut-a301-company
+      # 소셜 로그인(API 명세 1.6). 키는 개발과 같고, 없으면 그 제공자 로그인만 503. 콜백 주소는 운영 FE 주소만 받는다
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_REDIRECT_URIS: https://hangguet.co.kr/oauth/kakao/callback
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URIS: https://hangguet.co.kr/oauth/google/callback
     # 힙(512MB)을 다 쓰면 메타스페이스 · 코드 캐시 · 스레드까지 약 1.06GB를 쓴다(10/27 로컬 실측, 운영과 같은 SerialGC).
     # 768m에서는 부하만으로 90%에 닿아 강제 종료될 수 있어 여유를 두고 올렸다(배포 계획 3.2)
     mem_limit: 1280m
@@ -190,7 +203,8 @@ services:
       a301-prod-livekit:
         condition: service_started
     environment:
-      <<: *livekit-env
+      # 꼬리질문 생성(GMS)
+      <<: [*livekit-env, *gms-env]
       LIVEKIT_AGENT_NAME: a301-interviewer
       SONIOX_API_KEY: ${SONIOX_API_KEY:?SONIOX_API_KEY CI/CD variable is required}
       SONIOX_STT_MODEL: ${SONIOX_STT_MODEL:-stt-rt-v5}
@@ -198,6 +212,8 @@ services:
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
       # 답변 리액션(Jev). 없으면 리액션 없이 진행한다
       JEV_API_KEY: ${JEV_API_KEY:-}
+      # 미리 실행해 두는 프로세스 수(GitLab 변수, 범위 prod/*). 없으면 CPU 수(지금 서버는 4). 0 이상의 정수가 아니면 에이전트가 뜨지 않는다
+      AGENT_IDLE_PROCESSES: ${AGENT_IDLE_PROCESSES:-}
       REDIS_HOST: a301-prod-redis
       REDIS_PORT: "6379"
     healthcheck:
@@ -246,7 +262,8 @@ services:
     <<: *ai-worker
     container_name: a301-prod-ai-recording
     environment:
-      <<: [*ai-worker-redis-env, *recording-s3-env]
+      # 녹화 시작 시각 조회(LiveKit)
+      <<: [*ai-worker-redis-env, *recording-s3-env, *livekit-env]
       AI_WORKER_QUEUE: recording
     mem_limit: 256m
     cpus: 1
@@ -260,6 +277,10 @@ services:
     environment:
       # FE가 서버에서 부를 API 주소(/api/v1 포함)
       API_BASE_URL: http://a301-prod-be:8080/api/v1
+      # 카카오 로그인 · 계정 연결 · 연습 알림 동의(frontend/src/lib/auth/kakao.ts). 키는 BE와 같은 CI/CD Variable, 시크릿은 넘기지 않는다.
+      # 콜백 주소는 BE KAKAO_REDIRECT_URIS와 카카오 앱 Redirect URI에 등록한 값과 글자까지 같아야 한다
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_REDIRECT_URI: https://hangguet.co.kr/oauth/kakao/callback
     mem_limit: 512m
     networks:
       - internal
@@ -284,6 +305,8 @@ services:
   a301-prod-nginx:
     image: nginx:1.30.6-alpine
     container_name: a301-prod-nginx
+    labels:
+      a301.config-hash: ${A301_NGINX_CONFIG_HASH:?A301_NGINX_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
@@ -314,6 +337,8 @@ services:
   a301-prod-livekit:
     image: livekit/livekit-server:v1.13.10
     container_name: a301-prod-livekit
+    labels:
+      a301.config-hash: ${A301_LIVEKIT_CONFIG_HASH:?A301_LIVEKIT_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     command: ["--config", "/etc/livekit.yaml"]
     depends_on:
@@ -356,6 +381,10 @@ services:
           address: a301-prod-redis:6379
         health_port: 8080
         prometheus_port: 9090
+        # 기본값 0.5면 트랙 녹화 1개를 0.5코어로 15초 예약해 4코어 × 0.8 기준 15초에 약 6개만 받는다.
+        # 실제 사용은 1개 약 0.03코어라 0.1로 낮춘다(loadtest/report/s5-2026-11-02.md 7 · 9장)
+        cpu_cost:
+          track_cpu_cost: 0.1
     # 트랙 녹화는 인코딩하지 않지만 동시 녹화 수에 따라 실측 후 조정한다(배포 계획 3.2)
     mem_limit: 1g
     networks:
@@ -366,6 +395,8 @@ services:
   a301-prod-prometheus:
     image: prom/prometheus:v3.13.3
     container_name: a301-prod-prometheus
+    labels:
+      a301.config-hash: ${A301_PROMETHEUS_CONFIG_HASH:?A301_PROMETHEUS_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -383,6 +414,8 @@ services:
   a301-prod-blackbox:
     image: quay.io/prometheus/blackbox-exporter:v0.28.0
     container_name: a301-prod-blackbox
+    labels:
+      a301.config-hash: ${A301_BLACKBOX_CONFIG_HASH:?A301_BLACKBOX_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     command:
       - --config.file=/etc/blackbox/blackbox.yml
@@ -465,6 +498,8 @@ services:
   a301-prod-loki:
     image: grafana/loki:3.7.8
     container_name: a301-prod-loki
+    labels:
+      a301.config-hash: ${A301_LOKI_CONFIG_HASH:?A301_LOKI_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     command: ["-config.file=/etc/loki/loki.yml"]
     volumes:
@@ -480,6 +515,8 @@ services:
   a301-prod-alloy:
     image: grafana/alloy:v1.20.1
     container_name: a301-prod-alloy
+    labels:
+      a301.config-hash: ${A301_ALLOY_CONFIG_HASH:?A301_ALLOY_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     depends_on:
       - a301-prod-loki
@@ -501,6 +538,8 @@ services:
   a301-prod-grafana:
     image: grafana/grafana:13.1.7
     container_name: a301-prod-grafana
+    labels:
+      a301.config-hash: ${A301_GRAFANA_CONFIG_HASH:?A301_GRAFANA_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
     depends_on:
       - a301-prod-prometheus

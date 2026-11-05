@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { Page } from "@playwright/test";
 
 import { PROBLEM, REPLAY, RESULT, SESSION_INTERVIEW } from "./mocks/data";
-import { api, expect, http, HttpResponse, problemResponse, test } from "./test";
+import { api, expect, http, HttpResponse, hydrated, problemResponse, test } from "./test";
 
 // S07-1 면접 다시보기
 // 근거: Figma S07-1(18:4478) · 기획 메모 S07-1(18:3638: 질문 목록 클릭 → 영상이 해당 질문 시점으로 점프, 재생 중인 질문 강조
@@ -71,10 +71,10 @@ test.describe("S07-1 면접 다시보기", () => {
     await card(page, "가장 큰 기술적 문제는").click();
 
     // 화면 숫자만이 아니라 실제 영상이 그 위치로 옮겨 갔는지 본다.
-    await expect(page.getByLabel("녹화 영상")).toHaveJSProperty("currentTime", 372);
-    await expect(page.getByText("06:12 / 18:00")).toBeVisible();
+    await expect(page.getByLabel("녹화 영상")).toHaveJSProperty("currentTime", 368.88);
+    await expect(page.getByText("06:08 / 18:00")).toBeVisible();
     await expect(page.getByLabel("자막")).toHaveText(
-      "자막 · 06:12저는 그때 캐시 일관성 문제를 해결하려고 TTL 전략을 바꿨고…",
+      "자막 · 06:08저는 그때 캐시 일관성 문제를 해결하려고 TTL 전략을 바꿨고…",
     );
     await expect(card(page, "가장 큰 기술적 문제는")).toHaveAttribute("aria-expanded", "true");
     // 다른 질문 카드와 '질문 N개'는 빠지고, 펼친 카드 아래에 답변이 펼쳐진다.
@@ -89,6 +89,44 @@ test.describe("S07-1 면접 다시보기", () => {
 
     await expect(page.getByRole("heading", { name: "질문" })).toBeVisible();
     await expect(questions.getByRole("button")).toHaveCount(5);
+  });
+  // 사용자 결정(2026-11-05: S07 [자세히 보기](q = 질문 순서)로 들어오면 그 질문을 펼치고 영상도 그 시점에서 시작한다)
+  test("화상: 주소에 질문(q)이 있으면 그 질문을 펼치고 영상도 그 질문 시점에서 시작한다", async ({
+    page,
+    msw,
+  }) => {
+    await serveVideo(page);
+    msw.use(
+      http.get(api("/interview-sessions/:sessionId/replay"), () =>
+        HttpResponse.json({ ...REPLAY, videoUrl: VIDEO_URL }),
+      ),
+    );
+    await page.goto(`${S07_1}?q=3`);
+
+    await expect(page.getByText("06:08 / 18:00")).toBeVisible();
+    await expect(page.getByLabel("녹화 영상")).toHaveJSProperty("currentTime", 368.88);
+    await expect(card(page, "가장 큰 기술적 문제는")).toHaveAttribute("aria-expanded", "true");
+  });
+  // 사용자 결정(2026-11-05): 받는 중이라 멈췄으면(버퍼링) 멈춘 것과 구분되게 영상 가운데에 로딩을 보인다.
+  // 영상이 오지 않게 붙잡아 두면 [재생]을 눌러도 브라우저는 데이터를 기다린다(waiting).
+  test("화상: 재생하려는데 영상을 받는 중이면 로딩을 보이고, [일시정지]는 그대로다", async ({
+    page,
+    msw,
+  }) => {
+    await page.route(VIDEO_URL, () => {});
+    msw.use(
+      http.get(api("/interview-sessions/:sessionId/replay"), () =>
+        HttpResponse.json({ ...REPLAY, videoUrl: VIDEO_URL }),
+      ),
+    );
+    await page.goto(S07_1);
+    const play = page.getByRole("button", { name: "재생", exact: true });
+    await hydrated(play);
+
+    await play.click();
+
+    await expect(page.getByRole("status", { name: "영상을 불러오는 중" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "일시정지" })).toBeVisible();
   });
   test("화상: [재생]으로 재생하고 [일시정지]로 멈추며, 배속 칩은 1x → 1.5x로 바꾼다", async ({
     page,
@@ -138,6 +176,30 @@ test.describe("S07-1 면접 다시보기", () => {
     await expect(
       page.getByRole("region", { name: "질문" }).getByText("읽기 부하는 캐시로…"),
     ).toBeVisible();
+  });
+  // 사용자 결정(2026-10-28): 답하지 않은 질문(answer null)도 펼쳐 안내를 보여 주고, 다시 누르면 목록으로 접는다
+  test("답하지 않은 질문: 펼치면 '답변하지 않은 질문이에요'를 보여 주고, 다시 누르면 목록으로 접는다", async ({
+    page,
+    msw,
+  }) => {
+    const items = REPLAY.items.map((item, i) =>
+      i === 4 ? { ...item, answer: null, answerCreatedAt: null, grade: null } : item,
+    );
+    msw.use(
+      http.get(api("/interview-sessions/:sessionId/replay"), () =>
+        HttpResponse.json({ ...REPLAY, mode: "CHAT", videoStatus: null, videoUrl: null, items }),
+      ),
+    );
+    await page.goto(S07_1);
+    const questions = page.getByRole("region", { name: "질문" });
+
+    await card(page, "대용량 트래픽 처리").click();
+    await expect(questions.getByText("답변하지 않은 질문이에요")).toBeVisible();
+
+    await card(page, "대용량 트래픽 처리").click();
+    await expect(card(page, "대용량 트래픽 처리")).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("heading", { name: "질문" })).toBeVisible();
+    await expect(questions.getByRole("button", { expanded: false })).toHaveCount(5);
   });
   test("접으면 답변 칸이 먼저 접히고, 카드가 흔들린 뒤, 목록('질문' 머리)이 돌아온다", async ({
     page,
@@ -245,6 +307,77 @@ test.describe("S07-1 면접 다시보기", () => {
     await expect(page.getByText(REPLAY.items[2].answer)).toBeVisible();
   });
 
+  // 기준: 웹 Swagger 6.4 items[].timeline(4번 질문 체크포인트 623.25초) · 사용자 결정(2026-10-30: 그래프를 누르면 영상이
+  // 그 위치로 가고, 누른 곳 가까이에 체크포인트가 있으면 그 지점의 보완할 점을 이유별로 보여 준다)
+  test("화상: 답변 흐름의 빨간 점 가까이를 누르면 영상이 그 위치로 가고, 그 지점에서 보완할 점을 보여 준다", async ({
+    page,
+    msw,
+  }) => {
+    await serveVideo(page);
+    msw.use(
+      http.get(api("/interview-sessions/:sessionId/replay"), () =>
+        HttpResponse.json({ ...REPLAY, videoUrl: VIDEO_URL }),
+      ),
+    );
+    await page.goto(S07_1);
+    await expect(page.getByText("00:00 / 18:00")).toBeVisible();
+    const chart = page.getByTestId("replay-timeline-chart");
+    await expect(
+      page.getByText("그래프의 빨간 점을 누르면 그 지점에서 보완할 점이 나와요."),
+    ).toBeVisible();
+
+    // 그래프 좌우 여백 8px 안쪽이 0~18:00(1,080초)이다
+    const box = (await chart.boundingBox())!;
+    await chart.click({
+      position: { x: 8 + ((box.width - 16) * 623.25) / 1080, y: box.height / 2 },
+    });
+
+    await expect(page.getByText("10:23 보완할 점")).toBeVisible();
+    await expect(page.getByText("군말 3회")).toBeVisible();
+    await expect(
+      page.getByText("고개가 숙여졌어요. 화면 속 면접관을 보며 말해 보세요."),
+    ).toBeVisible();
+    // 화면 숫자만이 아니라 실제 영상이 그 위치 근처로 옮겨 갔는지 본다(누른 픽셀 반올림만큼 오차)
+    const time = await page
+      .getByLabel("녹화 영상")
+      .evaluate((video: HTMLVideoElement) => video.currentTime);
+    expect(Math.abs(time - 623.25)).toBeLessThan(2);
+  });
+
+  // Next.js는 다른 화면으로 가도 이 화면을 없애지 않고 숨긴다(Preserving UI State). 숨겨도 영상은 저절로 멈추지 않는다.
+  test("화상: 재생 중에 헤더 [홈]으로 가면 숨겨진 다시보기 영상이 멈추고, 뒤로 돌아오면 멈춘 위치에 그대로 있다", async ({
+    page,
+    msw,
+  }) => {
+    await serveVideo(page);
+    msw.use(
+      http.get(api("/interview-sessions/:sessionId/replay"), () =>
+        HttpResponse.json({ ...REPLAY, videoUrl: VIDEO_URL }),
+      ),
+    );
+    await page.goto(S07_1);
+    await expect(page.getByText("00:00 / 18:00")).toBeVisible();
+    await page.getByRole("button", { name: "재생", exact: true }).click();
+    const video = page.locator('video[aria-label="녹화 영상"]');
+    await expect(video).toHaveJSProperty("paused", false);
+
+    await page.getByRole("banner").getByRole("link", { name: "홈", exact: true }).click();
+
+    await expect(page).toHaveURL("/home");
+    // 숨겨진 채 남아 있는 영상이 멈춰 있다.
+    await expect(video).toBeHidden();
+    await expect(video).toHaveJSProperty("paused", true);
+    const stoppedAt = await video.evaluate((element: HTMLVideoElement) => element.currentTime);
+    expect(stoppedAt).toBeGreaterThan(0);
+
+    await page.goBack();
+
+    await expect(page).toHaveURL(S07_1);
+    await expect(video).toBeVisible();
+    await expect(video).toHaveJSProperty("currentTime", stoppedAt);
+    await expect(video).toHaveJSProperty("paused", true);
+  });
+
   test("'‹ 결과로'를 누르면 S07 피드백 결과로 돌아간다", async ({ page, msw }) => {
     msw.use(
       http.get(api("/interview-sessions/:sessionId/replay"), () =>
@@ -262,11 +395,11 @@ test.describe("S07-1 면접 다시보기", () => {
 
   for (const [label, problem, to] of [
     [
-      "면접이 없으면(6.4 404 SESSION_NOT_FOUND) S03 지원서 입력으로",
+      "면접이 없으면(6.4 404 SESSION_NOT_FOUND) S03 지원서 선택으로",
       PROBLEM.SESSION_NOT_FOUND,
       "/practice",
     ],
-    ["결과가 없는 면접이면(6.4 409 NO_RESULT) S03 지원서 입력으로", PROBLEM.NO_RESULT, "/practice"],
+    ["결과가 없는 면접이면(6.4 409 NO_RESULT) S03 지원서 선택으로", PROBLEM.NO_RESULT, "/practice"],
     [
       "아직 분석 중이면(6.4 409 RESULT_NOT_READY) S06-1 결과 분석 중으로",
       PROBLEM.RESULT_NOT_READY,
@@ -321,7 +454,7 @@ test.describe("S07-1 면접 다시보기 · 모바일", () => {
 
     await card(page, "가장 큰 기술적 문제는").click();
 
-    await expect(page.getByLabel("녹화 영상")).toHaveJSProperty("currentTime", 372);
+    await expect(page.getByLabel("녹화 영상")).toHaveJSProperty("currentTime", 368.88);
     await expect(card(page, "가장 큰 기술적 문제는")).toHaveAttribute("aria-expanded", "true");
     await expect(
       questions(page).getByText("저는 그때 캐시 일관성 문제를 해결하려고 TTL 전략을 바꿨고…"),

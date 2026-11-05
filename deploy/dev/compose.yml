@@ -15,9 +15,13 @@
 #   compose는 파일 전체를 읽으므로 어느 앱 서비스를 배포하든 다섯 값이 필요하다.
 # - 외부 API 키(SONIOX_API_KEY·ELEVENLABS_API_KEY)도 CI/CD Variables에서 받아 AI 에이전트에만 넘긴다.
 #   SONIOX_API_KEY는 에이전트 배포에 필요하고(ai-agent-deploy가 검사), ELEVENLABS_API_KEY가 없으면 질문 음성 없이 질문 글로만 진행한다.
-# - GMS 키(LLM_API_KEY)도 CI/CD Variables에서 받아 분석 작업자(ai-analysis · ai-plan)에만 넘긴다. 두 작업자 배포에 필요하다(ai-analysis-deploy · ai-plan-deploy가 검사).
+# - GMS 키(LLM_API_KEY)도 CI/CD Variables에서 받아 분석 작업자(ai-analysis · ai-plan)와 AI 에이전트에 넘긴다. 두 작업자 배포에 필요하고(ai-analysis-deploy · ai-plan-deploy가 검사), 에이전트는 없으면 꼬리질문 없이 미리 생성한 질문으로 진행한다.
 # - 녹화 S3 키(LIVEKIT_EGRESS_S3_ACCESS_KEY·LIVEKIT_EGRESS_S3_SECRET)도 CI/CD Variables에서 받아 BE에 넘긴다. 없으면 화상 면접 시작(5.4)이 실패한다.
 # - 앱 S3 키(AWS_ACCESS_KEY_ID·AWS_SECRET_ACCESS_KEY)도 CI/CD Variables에서 받아 BE에 넘긴다. 없으면 프로필 사진 API만 실패한다.
+# - 소셜 로그인 키(KAKAO_CLIENT_ID·KAKAO_CLIENT_SECRET·GOOGLE_CLIENT_ID·GOOGLE_CLIENT_SECRET)도 CI/CD Variables에서 받아 BE에 넘긴다.
+#   없으면 그 제공자 로그인만 503으로 답한다. 콜백 주소(*_REDIRECT_URIS)는 비밀이 아니라 이 파일에 적는다.
+#   FE도 카카오 인가 화면으로 보낼 때 같은 KAKAO_CLIENT_ID(REST API 키)와 콜백 주소(KAKAO_REDIRECT_URI)를 쓴다. 시크릿은 FE에 넘기지 않는다.
+#   FE 콜백 주소는 BE KAKAO_REDIRECT_URIS와 카카오 앱 Redirect URI에 등록한 값과 글자까지 같아야 한다. 키가 없으면 카카오 버튼만 안내 문구를 띄운다.
 # - LiveKit: 개발 서버는 LiveKit Cloud를 쓴다(운영은 셀프 호스팅, 이해준/deploy_plan 4.0). 키·시크릿은 CI/CD Variables,
 #   주소는 비밀이 아니라 이 파일에 적는다. 없어도 BE·AI는 뜨고 면접방 기능만 실패하므로 필수로 두지 않는다.
 # - 비밀이 아닌 설정은 이 파일에 적는다.
@@ -37,7 +41,7 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
-# BE(입장 토큰 서명·녹화 요청)와 AI(면접방 에이전트)가 같이 쓰는 LiveKit 설정.
+# BE(입장 토큰 서명·녹화 요청)와 AI(면접방 에이전트·녹화 작업자의 녹화 목록 조회)가 같이 쓰는 LiveKit 설정.
 # 이름은 LiveKit SDK가 기본으로 읽는 이름과 같다. LIVEKIT_PUBLIC_URL은 BE가 브라우저에 알려 줄 주소로,
 # 운영은 서버 내부 주소(LIVEKIT_URL)와 다르지만 Cloud를 쓰는 개발 서버는 둘이 같다.
 x-livekit-env: &livekit-env
@@ -75,11 +79,11 @@ x-ai-worker-redis-env: &ai-worker-redis-env
   REDIS_HOST: a301-dev-redis
   REDIS_PORT: "6379"
 
-# GMS 접속 값(PLAN · SCORE_ANSWER · EVALUATE). 이름과 값은 회사 카드 파이프라인(company-pipeline/pipeline/README.md)과 같다.
+# GMS 접속 값(작업 PLAN · SCORE_ANSWER · EVALUATE, a301-dev-ai-agent의 꼬리질문). 변수 이름과 GMS 주소는 회사 카드 파이프라인(company-pipeline/pipeline/README.md)과 같고, 모델은 다르다.
 # 모델은 AI에 등록된 버전(ai/app/common/versions.py)만 쓸 수 있다
 x-gms-env: &gms-env
   LLM_CHAT_URL: https://gms.ssafy.io/gmsapi/api.openai.com/v1/chat/completions
-  LLM_MODEL: gpt-4.1-mini
+  LLM_MODEL: gpt-5.6-terra
   LLM_API_KEY: ${LLM_API_KEY:-}
 
 # 녹화 합치기(MERGE_RECORDING): BE와 같은 버킷 · 앱 키로 원본 트랙(recordings/raw/)을 받고 합친 mp4를 올린다.
@@ -173,6 +177,17 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       S3_BUCKET: a301-livekit-recordings-dev
       AWS_REGION: ap-northeast-2
+      # 회사 카드 공용 버킷(docs/ERD-회사카드.md). 파이프라인이 올린 카드를 운영과 같이 읽어 이 서버 DB에 넣는다.
+      # 앱 키(a301-dev-app)에 이 버킷 읽기 권한이 있어야 한다. 없으면 적재만 경고 로그를 남기고 넘어간다
+      COMPANY_S3_BUCKET: hanggeut-a301-company
+      # 소셜 로그인(API 명세 1.6). 콜백 주소는 FE 화면 주소이며 카카오 · 구글 앱에 등록한 주소와 같아야 한다(쉼표로 구분).
+      # 개발 서버는 FE를 로컬에서 띄워 확인할 수 있게 localhost도 받는다
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_CLIENT_SECRET: ${KAKAO_CLIENT_SECRET:-}
+      KAKAO_REDIRECT_URIS: https://hangguet.yobistory.com/oauth/kakao/callback,http://localhost:3000/oauth/kakao/callback
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URIS: https://hangguet.yobistory.com/oauth/google/callback,http://localhost:3000/oauth/google/callback
     mem_limit: 768m
     networks:
       - internal
@@ -208,7 +223,8 @@ services:
       a301-dev-redis:
         condition: service_healthy
     environment:
-      <<: *livekit-env
+      # 꼬리질문(GMS). 없으면 미리 생성한 질문으로 진행한다
+      <<: [*livekit-env, *gms-env]
       LIVEKIT_AGENT_NAME: a301-interviewer
       SONIOX_API_KEY: ${SONIOX_API_KEY:-}
       SONIOX_STT_MODEL: ${SONIOX_STT_MODEL:-stt-rt-v5}
@@ -216,6 +232,8 @@ services:
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
       # 답변 리액션(Jev). 없으면 리액션 없이 진행한다
       JEV_API_KEY: ${JEV_API_KEY:-}
+      # 미리 실행해 두는 프로세스 수(GitLab 변수, 범위 dev/*). 없으면 CPU 수. 0 이상의 정수가 아니면 에이전트가 뜨지 않는다
+      AGENT_IDLE_PROCESSES: ${AGENT_IDLE_PROCESSES:-}
       REDIS_HOST: a301-dev-redis
       REDIS_PORT: "6379"
     healthcheck:
@@ -228,8 +246,9 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
-    # STT·TTS는 외부 API를 사용한다. 동시 면접에 따른 메모리 사용량은 실측한다.
-    mem_limit: 512m
+    # STT·TTS는 외부 API를 사용한다. 대기 프로세스가 CPU 수(미니PC 4)만큼 떠 면접 전에도 약 500MiB를 쓴다
+    # (11/05 docker stats 496.8MiB, S15P31A301-383 실측 대기 4개 약 504MiB). 면접 1~2건 여유를 두고 1g로 잡았다
+    mem_limit: 1g
     networks:
       - internal
     logging: *logging
@@ -268,7 +287,8 @@ services:
     image: a301-dev-ai-recording:${IMAGE_TAG:-local}
     container_name: a301-dev-ai-recording
     environment:
-      <<: [*ai-worker-redis-env, *recording-s3-env]
+      # 녹화 시작 시각 조회(LiveKit). 없으면 시작 시각 없이 이어 붙여 합친다
+      <<: [*ai-worker-redis-env, *recording-s3-env, *livekit-env]
       AI_WORKER_QUEUE: recording
     mem_limit: 256m
     cpus: 1
@@ -289,6 +309,9 @@ services:
       # - be:   http://a301-dev-be:8080/api/v1
       # - mock: http://a301-mock:8080/api/v1
       API_BASE_URL: ${API_BASE_URL:-http://a301-dev-be:8080/api/v1}
+      # 카카오 로그인 · 계정 연결 · 연습 알림 동의(frontend/src/lib/auth/kakao.ts). 키는 BE와 같은 CI/CD Variable
+      KAKAO_CLIENT_ID: ${KAKAO_CLIENT_ID:-}
+      KAKAO_REDIRECT_URI: https://hangguet.yobistory.com/oauth/kakao/callback
     mem_limit: 512m
     networks:
       - internal
