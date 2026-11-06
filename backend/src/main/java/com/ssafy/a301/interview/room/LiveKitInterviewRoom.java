@@ -11,21 +11,36 @@ import io.livekit.server.CanPublish;
 import io.livekit.server.CanPublishData;
 import io.livekit.server.CanPublishSources;
 import io.livekit.server.CanSubscribe;
+import io.livekit.server.EgressServiceClient;
+import io.livekit.server.RoomAdmin;
 import io.livekit.server.RoomCreate;
 import io.livekit.server.RoomJoin;
 import io.livekit.server.RoomName;
 import io.livekit.server.RoomService;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import livekit.LivekitEgress.AutoTrackEgress;
+import livekit.LivekitEgress.DirectFileOutput;
+import livekit.LivekitEgress.EgressInfo;
+import livekit.LivekitEgress.EgressStatus;
 import livekit.LivekitEgress.S3Upload;
+import livekit.LivekitModels.ParticipantInfo;
+import livekit.LivekitModels.TrackInfo;
+import livekit.LivekitModels.TrackType;
 import livekit.LivekitRoom.CreateRoomRequest;
 import livekit.LivekitRoom.DeleteRoomRequest;
+import livekit.LivekitRoom.ListParticipantsRequest;
 import livekit.LivekitRoom.RoomEgress;
+import livekit.LivekitRoom.RoomParticipantIdentity;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,8 +63,19 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     // 호출 하나의 시간 제한(BE 설계 5.2). 5.4 · 10.7은 면접 · 그룹 행을 잠근 채 방 만들기·배정(실패하면 방 지우기까지)을 부르므로 최대 15초다
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     static final String CANDIDATE = "candidate";
+    // 에이전트가 면접방에 들어올 때 쓰는 참가자 이름(AI 명세 6.1)
+    static final String INTERVIEWER = "interviewer";
     // 아무도 들어오지 않았거나 모두 나간 방을 닫는 시간(초). 입장 토큰 유효 시간과 같다
     private static final int EMPTY_TIMEOUT_SECONDS = 600;
+    // 개인 화상 면접방에서 녹화해야 하는 트랙(AI 명세 7장 원본 트랙 파일): 지원자 영상 · 음성, 면접관 음성
+    private static final List<RecordedTrack> RECORDED_TRACKS =
+            List.of(
+                    new RecordedTrack(CANDIDATE, TrackType.VIDEO),
+                    new RecordedTrack(CANDIDATE, TrackType.AUDIO),
+                    new RecordedTrack(INTERVIEWER, TrackType.AUDIO));
+    // 녹화 중인 것으로 보는 상태. 시작 중인 녹화도 넣어 같은 트랙을 두 번 녹화하지 않게 한다
+    private static final Set<EgressStatus> RECORDING =
+            Set.of(EgressStatus.EGRESS_STARTING, EgressStatus.EGRESS_ACTIVE);
     // 브라우저에 알려 줄 주소와 BE가 서버 API를 부르는 주소의 설정 이름. 시험이 같은 이름으로 실제 값을 확인한다.
     // livekit.url로 두면 Spring이 환경 변수 LIVEKIT_URL(서버 주소)을 그 이름으로 읽어 LIVEKIT_PUBLIC_URL을 덮어쓴다
     static final String URL_PROPERTY = "${livekit.public-url}";
@@ -64,6 +90,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     private final S3Upload egressS3;
     private RoomService rooms;
     private AgentDispatchServiceClient dispatches;
+    private EgressServiceClient egresses;
 
     public LiveKitInterviewRoom(
             @Value(URL_PROPERTY) String url,
@@ -109,6 +136,115 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     }
 
     @Override
+    public Presence presence(long sessionId) {
+        requireConfigured();
+        String room = roomName(sessionId);
+        try {
+            List<ParticipantInfo> participants = participants(room);
+            boolean interviewer =
+                    participants.stream().anyMatch(p -> INTERVIEWER.equals(p.getIdentity()));
+            OffsetDateTime candidateJoinedAt =
+                    participants.stream()
+                            .filter(p -> CANDIDATE.equals(p.getIdentity()))
+                            .findFirst()
+                            .map(LiveKitInterviewRoom::joinedAt)
+                            .orElse(null);
+            return new Presence(interviewer, candidateJoinedAt);
+        } catch (IOException ex) {
+            throw new UncheckedIOException("면접방 참가자를 조회하지 못했다: room=" + room, ex);
+        }
+    }
+
+    @Override
+    public void ensureTrackRecording(long sessionId) {
+        if (!isConfigured()) {
+            return;
+        }
+        String room = roomName(sessionId);
+        try {
+            List<ParticipantInfo> participants = participants(room);
+            Set<String> recording =
+                    execute(egresses().listEgress(room, null, true)).stream()
+                            .filter(egress -> RECORDING.contains(egress.getStatus()))
+                            .filter(EgressInfo::hasTrack)
+                            .map(egress -> egress.getTrack().getTrackId())
+                            .collect(Collectors.toSet());
+            for (RecordedTrack expected : RECORDED_TRACKS) {
+                List<TrackInfo> published = expected.published(participants);
+                if (published.isEmpty()) {
+                    LOG.warn("녹화할 트랙이 면접방에 없다: room={} track={}", room, expected);
+                }
+                published.stream()
+                        .filter(track -> !recording.contains(track.getSid()))
+                        .forEach(track -> restartTrackEgress(sessionId, expected, track.getSid()));
+            }
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("트랙 녹화 상태를 확인하지 못했다: room={}", room, ex);
+        }
+    }
+
+    // 녹화가 시작되지 않은 트랙만 녹화를 다시 요청한다. 실패하면 녹화 없이 면접을 진행한다.
+    // 파일 이름은 자동 녹화와 같은 규칙({참가자}-{종류}-{트랙 id})에 -retry를 붙인다. 자동 녹화가 늦게 시작해도 같은 파일을 덮어쓰지 않는다
+    private void restartTrackEgress(long sessionId, RecordedTrack expected, String trackId) {
+        String room = roomName(sessionId);
+        LOG.warn(
+                "녹화가 시작되지 않은 트랙의 녹화를 다시 요청한다: room={} track={} trackId={}",
+                room,
+                expected,
+                trackId);
+        DirectFileOutput.Builder output =
+                DirectFileOutput.newBuilder()
+                        .setFilepath(
+                                Recording.rawPrefix(sessionId)
+                                        + expected.filePrefix()
+                                        + trackId
+                                        + "-retry")
+                        .setDisableManifest(true);
+        if (egressS3 != null) {
+            output.setS3(egressS3);
+        }
+        try {
+            execute(egresses().startTrackEgress(room, output.build(), trackId));
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("트랙 녹화를 다시 요청하지 못했다: room={} trackId={}", room, trackId, ex);
+        }
+    }
+
+    /** 녹화해야 하는 트랙. 참가자 이름과 트랙 종류로 정한다 */
+    private record RecordedTrack(String identity, TrackType type) {
+        List<TrackInfo> published(List<ParticipantInfo> participants) {
+            return participants.stream()
+                    .filter(participant -> identity.equals(participant.getIdentity()))
+                    .flatMap(participant -> participant.getTracksList().stream())
+                    .filter(track -> track.getType() == type)
+                    .toList();
+        }
+
+        // 자동 녹화 파일 이름의 앞부분({publisher_identity}-{track_type}-). 합치기가 이 앞부분으로 트랙을 찾는다
+        String filePrefix() {
+            return identity + "-" + type.name().toLowerCase(Locale.ROOT) + "-";
+        }
+    }
+
+    // 면접방 참가자 목록. 방이 없으면 비어 있다
+    private List<ParticipantInfo> participants(String room) throws IOException {
+        return execute(
+                        rooms().listParticipants(
+                                        ListParticipantsRequest.newBuilder().setRoom(room).build(),
+                                        roomAdminAuth(room)))
+                .getParticipantsList();
+    }
+
+    // 입장 시각. 밀리초 값이 없는(0) 서버면 초 값을 쓴다
+    private static OffsetDateTime joinedAt(ParticipantInfo participant) {
+        Instant joined =
+                participant.getJoinedAtMs() > 0
+                        ? Instant.ofEpochMilli(participant.getJoinedAtMs())
+                        : Instant.ofEpochSecond(participant.getJoinedAt());
+        return OffsetDateTime.ofInstant(joined, KoreaTime.ZONE);
+    }
+
+    @Override
     public RoomResponse issueGroupAccess(long groupId, long sessionId, boolean video) {
         return access(groupRoomName(groupId), InterviewRoom.groupCandidate(sessionId), video);
     }
@@ -127,6 +263,35 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     @Override
     public void closeGroup(long groupId) {
         delete(groupRoomName(groupId));
+    }
+
+    @Override
+    public void removeGroupParticipant(long groupId, long sessionId) {
+        if (!isConfigured()) {
+            return;
+        }
+        String room = groupRoomName(groupId);
+        String identity = InterviewRoom.groupCandidate(sessionId);
+        try {
+            Response<?> response =
+                    rooms().removeParticipant(
+                                    RoomParticipantIdentity.newBuilder()
+                                            .setRoom(room)
+                                            .setIdentity(identity)
+                                            .build(),
+                                    roomAdminAuth(room))
+                            .execute();
+            // 이미 나간 참가자 · 닫힌 방은 그대로 둔다
+            if (!response.isSuccessful() && response.code() != 404) {
+                LOG.warn(
+                        "참가자를 내보내지 못했다: room={} identity={} status={}",
+                        room,
+                        identity,
+                        response.code());
+            }
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("참가자를 내보내지 못했다: room={} identity={}", room, identity, ex);
+        }
     }
 
     private RoomResponse access(String room, String identity, boolean video) {
@@ -227,6 +392,14 @@ public class LiveKitInterviewRoom implements InterviewRoom {
         return "Bearer " + token.toJwt();
     }
 
+    // 방 하나의 관리 권한(참가자 조회 · 내보내기)
+    private String roomAdminAuth(String room) {
+        AccessToken token = new AccessToken(apiKey, apiSecret);
+        token.addGrants(new RoomAdmin(true), new RoomName(room));
+        token.setTtl(TimeUnit.MINUTES.toMillis(1));
+        return "Bearer " + token.toJwt();
+    }
+
     private static <T> T execute(Call<T> call) throws IOException {
         Response<T> response = call.execute();
         if (!response.isSuccessful()) {
@@ -261,6 +434,15 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                             httpUrl(apiUrl), apiKey, apiSecret, LiveKitInterviewRoom::httpClient);
         }
         return dispatches;
+    }
+
+    private synchronized EgressServiceClient egresses() {
+        if (egresses == null) {
+            egresses =
+                    EgressServiceClient.createClient(
+                            httpUrl(apiUrl), apiKey, apiSecret, LiveKitInterviewRoom::httpClient);
+        }
+        return egresses;
     }
 
     private static OkHttpClient httpClient() {

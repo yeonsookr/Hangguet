@@ -227,7 +227,10 @@ com.ssafy.a301
 5. 플랜(질문 5개·질문별 채점 기준)은 `interview_plans`에 저장한다(V2 마이그레이션, 형식은 AI 명세 2장). `interview_questions`에는 질문을 낼 때 실제로 출제한 질문(꼬리질문 포함)을 넣는다 **[결정]**(5.2)
 
 ### 5.2 면접 시작 · 질문 출제 (5.4, 5.5, 5.14)
-1. 5.4 한 트랜잭션(면접 행 잠금): `start(now)` → 면접방 열기(5.6) → 입장 토큰을 응답 `room`에 담는다
+1. 5.4 한 트랜잭션(면접 행 잠금): (화상) 동시 진행 상한 확인 → `start(now)` → 면접방 열기(5.6) → 입장 토큰을 응답 `room`에 담는다
+   - 동시 진행 상한(화상만, `InterviewCapacity`) **[결정]**: 에이전트는 화상 면접의 답변마다 Soniox 실시간 인식 연결을 하나 연다. 연결 한도는 계정당 10개이고 개발 · 운영이 같은 키를 쓰므로 운영 8 · 개발 2로 나눈다(`interview.capacity.max-video`, 환경 변수 `INTERVIEW_MAX_VIDEO`, 기본 8). 진행 중인 화상 면접이 상한 이상이면 503 `INTERVIEW_CAPACITY_FULL`이고 상태는 그대로다. 채팅은 STT를 쓰지 않아 세지 않는다
+   - 세는 기준: `IN_PROGRESS`이고 최근 90분(`interview.capacity.count-window`) 안에 시작한 화상 면접. 그룹 참가자의 면접은 그룹마다 하나로 센다(에이전트가 답변자 한 명만 인식, AI 명세 6.7). 지원자가 면접 도중 나가면 에이전트는 STT 연결을 바로 닫지만 면접은 `IN_PROGRESS`로 남으므로, 오래전에 시작한 면접은 세지 않는다. 90분은 가장 긴 화상 면접(그룹 3명 약 60분, 그룹 면접 설계)보다 길게 둔 값이다. 실제 사용 수보다 많게 셀 수는 있어도 적게 세지는 않는다
+   - 동시에 들어온 시작이 같은 빈자리로 함께 통과하지 않게, 상한 확인부터 커밋까지 트랜잭션 잠금(`pg_advisory_xact_lock`)을 건다. 그래서 화상 면접 시작(5.4 · 10.7)은 한 번에 하나씩 처리된다(잠금은 방 열기까지 포함해 최대 15초). 이 잠금은 면접 · 그룹 행 잠금 다음에 마지막으로 잡는다(교착 방지)
    - 방을 만들고(화상이면 트랙 자동 녹화를 켬) AI 에이전트를 배정한다. 배정 정보에 `interview_plans`의 질문 5개·채점 기준과 `currentSeq` 1을 담는다(AI 명세 6.1)
    - 질문 행은 만들지 않는다. 응답 `currentQuestion`은 null **[결정]**(API 명세 B-16)
    - 방 만들기·배정이 실패하면 만든 방을 지우고 503 `ROOM_UNAVAILABLE`, 트랜잭션은 롤백해 이전 상태(`READY`·`START_FAILED`)로 둔다 **[결정]**. 방을 연 뒤 커밋이 실패해도 방을 지운다(`TransactionSynchronization`)
@@ -250,6 +253,7 @@ com.ssafy.a301
    - 동시 요청 대비: `INSERT … ON CONFLICT (user_id, practice_date) DO NOTHING`으로 넣는다(`PracticeLogRepository.insertIfAbsent`). 제약 위반 예외를 잡고 계속 진행하면 PostgreSQL에서는 트랜잭션 전체가 실패한다
    - 답변 ≥1이면 EVALUATE enqueue → Redis `startAnalysis`(analysisStep ORGANIZING_ANSWERS, 시작 시각, 이번 EVALUATE `jobId`). 5.9도 같다. 화상이면 MERGE_RECORDING도 enqueue하고 합친 녹화 행을 `MERGING`으로 저장한다(5.9에서는 다시 하지 않음)
    - 커밋 뒤 면접방을 삭제(에이전트 퇴장)하고, 화상이면 Egress 녹화를 멈춘다(5.6)
+   - 그룹 세션은 `GroupEndService`가 그룹 행 → 참가자 면접 행 순서로 잠그고 같은 종료 처리(`SessionEnder`)를 한다. 녹화 합치기와 면접방 정리는 그룹 단위로 한다(그룹 면접 설계 6.10)
 2. 결과 생성은 **비동기**: BE가 결과 메시지 `evaluation.progress`를 받아 `analysisStep`을 `ORGANIZING_ANSWERS → SCORING → WRITING_FEEDBACK`으로 Redis에 갱신한다. 화면은 5.2를 2초마다(임시 값, B-11) 불러 확인한다
    - 최대 대기 10분(`ai-job.analysis-timeout`, B-11 임시 값) **[제안]**: 시작 시각(`analysisStartedAt`)부터 10분이 지나도 ANALYZING이면 5.2 조회 때 면접 행을 잠그고 FAILED로 바꾼다(AI 명세 5장). 그 사이 결과가 저장돼 COMPLETED가 됐으면 그대로 둔다. 잠근 뒤 시간 초과를 다시 확인해, 그 사이 5.9로 다시 시작한 시도는 실패시키지 않는다. 시작 시각(Redis)이 TTL 만료·재시작으로 없으면 면접 종료 시각(`ended_at`, DB)으로 판단해 ANALYZING에 계속 남지 않게 한다
    - 채점·피드백 계산은 AI 분석 작업자가 하고, 저장은 BE가 `evaluation.completed`를 받아 한다([AI 명세](AI-명세.md) 3·4장) **[결정]**
@@ -274,7 +278,7 @@ com.ssafy.a301
    - 채팅이거나 `speechMetrics`가 null이면 `speech_metrics` 행을 만들지 않는다
 10. `evaluation.failed`: 같은 조건에서 `FAILED`, `analysisStep` 지움. `evaluation.progress`: 같은 조건에서 `analysisStep`만 갱신
 11. `recording.merged`: `objectKey`가 그 면접의 `recordings/{sessionId}.mp4`가 아니면 실패 목록. 화상 면접이면 합친 녹화 행을 `READY`로 변경하고 `recordingStartedAt`(null 가능)을 저장한다(면접 상태와 무관). 이미 `READY`이면 버리고, 행이 없으면(V10 이전에 끝난 면접) `READY`로 만든다. 앞서 `FAILED`였어도 파일이 올라왔으므로 `READY`로 변경한다. `recording.mergeFailed`는 화상 면접의 `MERGING` 행을 `FAILED`로 변경한다(API 명세 6.4 `videoStatus: FAILED`). 이미 `READY`이거나 행이 없으면 버린다
-12. `assignment.rejected`(AI 명세 1.4): 면접 행을 잠그고 `IN_PROGRESS`이며 질문 행이 없을 때만 `START_FAILED`로 바꾸고 면접방을 지운다. `occurredAt`이 면접 시작 시각보다 이르면(다시 시작하기 전 시도의 거절이 늦게 옴) 버린다. 방은 잠근 채 지운다. 커밋 뒤에 지우면 그 사이 다시 시작(5.4)해 연 방을 지울 수 있기 때문이다. `reason`이 `INVALID_ASSIGNMENT`·`CAPACITY_EXCEEDED`가 아니거나 `occurredAt`이 없으면 실패 목록
+12. `assignment.rejected`(AI 명세 1.4): 면접 행을 잠그고 `IN_PROGRESS`이며 질문 행이 없을 때만 `START_FAILED`로 바꾸고 면접방을 지운다. `occurredAt`이 면접 시작 시각보다 이르면(다시 시작하기 전 시도의 거절이 늦게 옴) 버린다. 방은 잠근 채 지운다. 커밋 뒤에 지우면 그 사이 다시 시작(5.4)해 연 방을 지울 수 있기 때문이다. `reason`이 `INVALID_ASSIGNMENT`가 아니거나 `occurredAt`이 없으면 실패 목록
 
 ### 5.6 면접방 (LiveKit)
 - 구현: `InterviewRoom`(`LiveKitInterviewRoom`), 서버 SDK `io.livekit:livekit-server` 0.16.0(운영 서버 v1.13.10보다 먼저 나온 버전). 설정은 `livekit.*`, 주소·키·시크릿은 환경 변수 `LIVEKIT_URL`(서버 API용)·`LIVEKIT_PUBLIC_URL`(브라우저에 알려 줄 주소, 없으면 `LIVEKIT_URL`)·`LIVEKIT_API_KEY`·`LIVEKIT_API_SECRET`(배포 계획 7장과 같은 이름). 값이 없으면 5.4·5.14가 503 `ROOM_UNAVAILABLE`. 브라우저용 주소의 설정 이름은 `livekit.public-url`이다. `livekit.url`로 두면 Spring이 환경 변수 `LIVEKIT_URL`을 그 이름으로 읽어 공개 주소를 내부 주소로 덮어쓴다(운영에서 두 주소가 다르다)
@@ -285,6 +289,7 @@ com.ssafy.a301
 - 녹화(화상만): 방을 만들 때 트랙 자동 녹화(`RoomEgress.tracks`)를 켠다 **[결정]**. 방을 만들 때는 아직 트랙이 없어 트랙마다 녹화를 시작할 수 없기 때문이다. 파일 경로 설정은 `recordings/raw/{sessionId}/{startedAtMs}/{publisher_identity}-{track_type}`이고, `startedAtMs`는 면접 시작 시각(`started_at`)의 유닉스 밀리초다. 시작 시각은 밀리초로 잘라 기록해, 방을 만들 때와 합치기 작업을 만들 때 같은 값을 사용한다. 시작 실패 뒤 다시 시작(5.4)하면 시작 시각이 새로 기록되므로 이전 시도의 트랙과 다른 위치에 녹화되고, 합치기 작업에는 마지막 시도의 위치를 전달한다. 이 경로를 적용하기 전에 녹화한 원본(`recordings/raw/{sessionId}/` 바로 아래)은 `recordings/raw/{sessionId}/{startedAtMs}/`로 복사한다. 그 면접의 `started_at`은 원본을 녹화한 마지막 시도의 시각이기 때문이다. 새 경로를 쓰는 BE를 배포하기 전에 한 번 복사하고, 배포 전에 시작해 배포 뒤에 끝난 면접의 원본도 옮기도록 그 면접이 모두 끝난 뒤 한 번 더 복사한다. 그 사이 합치기에 실패한 면접은 다시 합치기(API 명세 6.5)로 복구한다. 기존 위치의 원본은 복사와 합치기가 정상인지 확인한 뒤 삭제한다. LiveKit 서버(v1.13.10 `getFilePath`)가 경로에 `{track_id}`가 없으면 `-{track_id}`를 붙이고, Egress가 코덱에 맞춰 확장자를 붙인다. 그래서 실제 파일은 `candidate-video-TR_…mp4`·`candidate-audio-TR_…ogg`·`interviewer-audio-TR_…ogg`이고, 재접속으로 트랙을 다시 올리면 같은 종류 파일이 하나 더 생긴다(덮어쓰지 않음). 합치기 작업은 `rawPrefix` 아래 파일을 이름 앞부분으로 찾는다 **[결정]**(AI 명세 7장). 에이전트는 참가자 이름 `interviewer`로 들어온다(AI 명세 6.1)
   - `{track_type}`은 `video`·`audio`(소문자, Egress `track_worker.go`)
   - S3 키는 `LIVEKIT_EGRESS_S3_ACCESS_KEY`·`LIVEKIT_EGRESS_S3_SECRET`(버킷·리전은 `S3_BUCKET`·`AWS_REGION`)로 요청에 담는다. LiveKit Cloud(개발)는 저장소가 없으면 방 만들기를 400 `egress request missing output`으로 거절한다(확인함). 키가 없으면 Egress 서버 설정의 저장소를 쓴다(셀프 호스팅, 운영 배포 계획 6.2)
+  - 녹화 확인: 개인 화상 면접의 첫 `question.started`를 저장하고 10초(임시 값) 뒤 `ListParticipants`·`ListEgress`로 지원자 영상·음성, 면접관 음성 트랙이 녹화 중(`EGRESS_STARTING`·`EGRESS_ACTIVE`)인지 본다. 녹화 중이 아닌 트랙은 경고 로그를 남기고 `StartTrackEgress`로 그 트랙만 다시 녹화한다. 파일 이름은 자동 녹화와 같은 규칙에 `-retry`를 붙여(`{participant}-{track_type}-{track_id}-retry`) 자동 녹화가 늦게 시작해도 덮어쓰지 않는다. 다시 요청도 실패하면 면접은 그대로 진행한다(녹화만 빠진다)
 - LiveKit 웹훅은 쓰지 않는다 **[제안]**(팀원 안 「Egress 종료 웹훅으로 녹화 등록」과 다름). 원본 위치는 BE가 녹화를 시작할 때 정하므로 종료 알림 없이도 합치기 작업에 넣을 수 있다
 
 ## 6. 계산 규칙 (저장하지 않음)

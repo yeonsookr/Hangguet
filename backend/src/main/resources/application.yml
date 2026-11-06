@@ -97,6 +97,27 @@ livekit:
     bucket: ${S3_BUCKET:a301-local}
     region: ${AWS_REGION:ap-northeast-2}
 
+# 화상 면접 동시 진행 상한(BE 설계 5.2). 넘으면 5.4 · 10.7이 503 INTERVIEW_CAPACITY_FULL
+interview:
+  capacity:
+    # Soniox 실시간 인식 연결 한도(계정당 10개)를 개발 · 운영이 나눠 쓴다. 운영 8, 개발 2로 둔다
+    max-video: ${INTERVIEW_MAX_VIDEO:8}
+    # 이 시간 안에 시작한 면접만 센다. 화면을 닫고 떠난 면접이 IN_PROGRESS로 남아 자리를 계속 차지하지 않게 한다.
+    # 가장 긴 화상 면접(그룹 3명 약 60분, docs/그룹면접-설계.md)보다 길게 둔다
+    count-window: 90m
+  # 개인 면접 시작 뒤 면접관이 첫 질문을 시작하는지 확인한다(AI 명세 6.5). 못 하면 면접방을 닫고 START_FAILED로 바꾼다. 모두 임시 값이다
+  start-watch:
+    # 확인 주기
+    interval: 5s
+    # 시작 뒤 이 시간이 지나도 면접방에 면접관이 없으면 실패. LiveKit이 배정에 응답할 에이전트를 기다리는 10초에 입장 여유를 더했다
+    interviewer-timeout: 15s
+    # 지원자가 입장한 뒤 이 시간이 지나도 첫 질문이 없으면 실패
+    first-question-timeout: 30s
+  # 개인 화상 면접의 첫 질문 뒤 이 시간이 지나면 트랙 녹화가 모두 시작됐는지 확인하고, 빠진 트랙만 녹화를 다시 요청한다. 임시 값이다
+  recording-check:
+    # 트랙이 올라온 직후에는 자동 녹화가 아직 시작 중이라 목록에 없을 수 있어 조금 기다린다
+    delay: 10s
+
 # 같은 Idempotency-Key 요청이 처리 중일 때 끝나기를 기다리는 최대 시간. 넘으면 409 IDEMPOTENCY_KEY_REUSED
 idempotency:
   # 같은 요청이 처리 중이면 기다리는 최대 시간. 5.4 · 10.7이 면접방을 여는 최대 시간(15초)보다 길게 둔다.
@@ -124,6 +145,12 @@ group:
   lobby-host-timeout: 10s
   # 시작(10.7) 뒤 에이전트가 이 시간 안에 첫 질문을 시작하지 않으면 정체로 본다(docs/그룹면접-설계.md 5.2, 임시 값)
   asking-timeout: 20s
+  # 안전장치(docs/그룹면접-설계.md 6.11). 시작한 지 화상 · 채팅 상한이 지났고 마지막 진행 뒤 멈춘 시간이 지난 그룹의 남은 세션을 끝낸다
+  cleanup:
+    interval: 1m
+    video-limit: 60m
+    chat-limit: 100m
+    stall-limit: 5m
 
 # 회사 카드 적재(docs/ERD-회사카드.md). 파이프라인이 카드를 올리는 공용 버킷(개발·운영 같은 버킷)의 manifest를 매시 정각에 확인한다.
 # 버킷이 없으면(로컬·테스트) 적재하지 않는다. 읽기는 storage.s3와 같은 앱 키·리전을 쓴다
