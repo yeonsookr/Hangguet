@@ -2,6 +2,7 @@
 // 질문 시점으로 점프, 재생 중인 질문 강조) · API 명세 6.4 videoStatus(MERGING이면 처리 중 안내 + 10초마다 다시 조회, FAILED면 안내)
 // · 사용자 결정(2026-10-22: 배속 1x → 1.5x → 2x → 1x) · 사용자 결정(2026-10-22: 인터넷이 끊기면 다시 조회하지 않는다)
 // · 사용자 결정(2026-11-05: S07 [자세히 보기](q = 질문 순서)로 들어오면 그 질문을 펼치고 영상도 그 질문 시점에서 시작한다)
+// · 웹 Swagger 6.4 segments(그룹 화상 면접은 본인 답변 구간만 이어 붙인 영상이라 질문 위치가 그 질문 구간의 videoStart)
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,17 @@ const FAILED = { ...REPLAY, videoStatus: "FAILED" as const, videoUrl: null };
 const NO_TIMELINE = {
   ...REPLAY,
   items: REPLAY.items.map((item) => ({ ...item, timeline: null })),
+};
+// 그룹 화상 면접: 본인 답변 구간 5개를 이어 붙인 560초 영상(웹 Swagger 6.4 segments). 질문 시각과 다른 위치에 마커가 놓인다
+const GROUP_LENGTH = 560;
+const GROUP = {
+  ...REPLAY,
+  segments: [0, 95.42, 210, 330.5, 452].map((videoStart, i, starts) => ({
+    seq: i + 1,
+    videoStart,
+    videoEnd: starts[i + 1] ?? GROUP_LENGTH,
+    startedAt: REPLAY.items[i].questionCreatedAt,
+  })),
 };
 const POLL_MS = 10_000;
 
@@ -73,6 +85,9 @@ const highlighted = () =>
   screen
     .getAllByRole("button", { name: /^Q\d/ })
     .filter((button) => button.getAttribute("aria-current") === "true");
+/** 재생 막대 질문 마커의 가로 위치 */
+const markerLefts = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-marker]")].map((marker) => marker.style.left);
 const flowHeading = () => screen.queryByRole("heading", { name: "답변 흐름" });
 
 describe("ReplayView · S07-1 면접 다시보기", () => {
@@ -135,6 +150,30 @@ describe("ReplayView · S07-1 면접 다시보기", () => {
 
         expect(card(/기술적 문제는/).textContent).toContain("06:12");
         expect(state.currentTime).toBe(372);
+      });
+
+      it("그룹 화상 면접은 질문 구간의 시작 위치로 질문 시각 · 마커 · 강조를 계산한다", () => {
+        render(<ReplayView replay={GROUP} />);
+        const { video, state } = fakeVideo();
+        loadDuration(video, state, GROUP_LENGTH);
+
+        state.currentTime = 100;
+        fireEvent.timeUpdate(video);
+
+        expect(card(/맡은 역할은/).textContent).toContain("01:35");
+        expect(markerLefts()).toEqual(
+          GROUP.segments.map((segment) => `${(segment.videoStart / GROUP_LENGTH) * 100}%`),
+        );
+        expect(highlighted()).toEqual([card(/맡은 역할은/)]);
+      });
+
+      it("그룹 화상 면접에서 질문을 누르면 그 질문 구간의 시작 위치로 이동한다", () => {
+        render(<ReplayView replay={GROUP} />);
+        const { state } = fakeVideo();
+
+        fireEvent.click(card(/기술적 문제는/));
+
+        expect(state.currentTime).toBe(210);
       });
     });
   });
