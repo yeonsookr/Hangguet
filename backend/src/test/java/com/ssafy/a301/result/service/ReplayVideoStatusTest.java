@@ -9,10 +9,11 @@ import com.ssafy.a301.interview.domain.Persona;
 import com.ssafy.a301.interview.domain.RecordingStatus;
 import com.ssafy.a301.result.dto.ResultDtos.VideoStatus;
 import com.ssafy.a301.user.domain.User;
+import java.time.Duration;
 import java.time.OffsetDateTime;
 import org.junit.jupiter.api.Test;
 
-/** 6.4 녹화 상태 판정. 합치기 결과가 없으면 면접 종료 후 15분까지만 MERGING이다(API 명세 6.4) */
+/** 합치기 결과가 없으면 대기 상한까지 MERGING이다(API 명세 6.4) */
 class ReplayVideoStatusTest {
     private static final OffsetDateTime ENDED = OffsetDateTime.parse("2026-10-27T10:10:00+09:00");
     private static final OffsetDateTime DEADLINE = ENDED.plus(ResultService.MERGE_WAIT);
@@ -51,20 +52,27 @@ class ReplayVideoStatusTest {
     // 그룹 면접은 그룹이 끝난 뒤 합치므로 그룹이 끝나기 전에는 MERGING이고, 기다리는 시간은 그룹 종료부터 센다(docs/그룹면접-설계.md 6.12)
     @Test
     void groupMergeWaitCountsFromGroupEnd() {
-        assertThat(ResultService.videoStatus(null, null, DEADLINE.plusHours(1)))
+        Duration groupWait = Duration.ofMinutes(45);
+        assertThat(ResultService.videoStatus(null, null, DEADLINE.plusHours(1), groupWait))
                 .isEqualTo(VideoStatus.MERGING);
         OffsetDateTime groupEnded = ENDED.plusMinutes(20);
-        OffsetDateTime groupDeadline = groupEnded.plus(ResultService.MERGE_WAIT);
+        OffsetDateTime groupDeadline = groupEnded.plus(groupWait);
         assertThat(
                         ResultService.videoStatus(
-                                RecordingStatus.MERGING, groupEnded, groupDeadline.minusSeconds(1)))
+                                RecordingStatus.MERGING,
+                                groupEnded,
+                                groupDeadline.minusSeconds(1),
+                                groupWait))
                 .isEqualTo(VideoStatus.MERGING);
-        assertThat(ResultService.videoStatus(RecordingStatus.MERGING, groupEnded, groupDeadline))
+        assertThat(
+                        ResultService.videoStatus(
+                                RecordingStatus.MERGING, groupEnded, groupDeadline, groupWait))
                 .isEqualTo(VideoStatus.FAILED);
     }
 
     private static VideoStatus status(RecordingStatus recording, OffsetDateTime now) {
-        return ResultService.videoStatus(recording, endedSession().getEndedAt(), now);
+        return ResultService.videoStatus(
+                recording, endedSession().getEndedAt(), now, ResultService.MERGE_WAIT);
     }
 
     private static InterviewSession endedSession() {

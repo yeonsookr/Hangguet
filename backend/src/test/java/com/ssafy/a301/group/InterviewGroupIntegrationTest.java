@@ -2011,10 +2011,34 @@ class InterviewGroupIntegrationTest {
         assertThat(segment.path("start").asString())
                 .matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\+09:00");
 
-        // 합치기가 실패하면 6.5로 다시 합친다. 새 작업도 같은 원본 위치 · 참가자 · 구간으로 나간다
-        jdbc.update("UPDATE recordings SET status = 'FAILED' WHERE session_id = ?", a);
-        mvc.perform(as(owner.get(a), post("/api/v1/interview-sessions/" + a + "/recording/retry")))
+        // 그룹 화상 세션 2개의 대기 상한은 그룹 종료 후 30분이다(API 명세 6.4).
+        OffsetDateTime now = OffsetDateTime.now();
+        String replayPath = "/api/v1/interview-sessions/" + a + "/replay";
+        String retryPath = "/api/v1/interview-sessions/" + a + "/recording/retry";
+        jdbc.update(
+                "UPDATE interview_groups SET ended_at = ? WHERE id = ?",
+                now.minusMinutes(29),
+                group.groupId());
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
+        mvc.perform(as(owner.get(a), post(retryPath)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RECORDING_NOT_FAILED"));
+        jdbc.update(
+                "UPDATE interview_groups SET ended_at = ? WHERE id = ?",
+                now.minusMinutes(31),
+                group.groupId());
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("FAILED"));
+
+        // 대기 상한을 넘기면 다시 합치고, 새 작업은 같은 원본 위치 · 참가자 · 구간을 사용한다.
+        mvc.perform(as(owner.get(a), post(retryPath)))
                 .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.videoStatus").value("MERGING"));
         long retryJobs =
                 jdbc.queryForObject(
@@ -2041,6 +2065,14 @@ class InterviewGroupIntegrationTest {
                 }) {
             assertThat(retried.path(field)).isEqualTo(message.path(field));
         }
+        // 재합치기도 요청 시각부터 그룹의 대기 상한을 적용한다(API 명세 6.5).
+        jdbc.update(
+                "UPDATE recordings SET merge_requested_at = ? WHERE session_id = ?",
+                now.minusMinutes(29),
+                a);
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
     }
 
     private String rejected(long groupId, OffsetDateTime occurredAt) {
