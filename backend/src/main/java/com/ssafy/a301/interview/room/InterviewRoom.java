@@ -2,6 +2,7 @@ package com.ssafy.a301.interview.room;
 
 import com.ssafy.a301.interview.dto.InterviewDtos.RoomResponse;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -64,6 +65,9 @@ public interface InterviewRoom {
      * @param startedAt 면접 시작 시각. 방을 열 때와 같은 녹화 위치에 다시 요청한다
      */
     void ensureTrackRecording(long sessionId, OffsetDateTime startedAt);
+
+    /** 그룹 화상 면접방에서 지정한 참가자의 영상 · 음성과 면접관 음성의 누락된 녹화를 다시 요청한다. */
+    void ensureGroupTrackRecording(long groupId, List<Long> sessionIds, OffsetDateTime startedAt);
 
     /** 면접방 참가자 현황 */
     record Presence(boolean interviewer, OffsetDateTime candidateJoinedAt) {}

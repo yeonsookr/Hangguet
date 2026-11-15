@@ -4,6 +4,7 @@ import com.ssafy.a301.interview.room.InterviewRoom;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.stereotype.Component;
@@ -37,6 +38,20 @@ public class TrackRecordingCheck {
                 Instant.now().plus(delay));
     }
 
+    /** 그룹의 첫 질문을 저장한 트랜잭션이 커밋되면 동일한 지연으로 확인을 예약한다. */
+    @TransactionalEventListener
+    public void onFirstGroupQuestionStarted(FirstGroupQuestionStarted event) {
+        scheduler.schedule(
+                () ->
+                        rooms.ensureGroupTrackRecording(
+                                event.groupId(), event.sessionIds(), event.startedAt()),
+                Instant.now().plus(delay));
+    }
+
     /** 개인 화상 면접의 첫 질문을 저장했다. startedAt은 면접 시작 시각(녹화 위치) */
     public record FirstQuestionStarted(long sessionId, OffsetDateTime startedAt) {}
+
+    /** startedAt은 이번 그룹 면접 시작 시각이며 그룹 원본 녹화 경로에 사용한다. */
+    public record FirstGroupQuestionStarted(
+            long groupId, List<Long> sessionIds, OffsetDateTime startedAt) {}
 }

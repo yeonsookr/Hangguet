@@ -59,6 +59,7 @@ import com.ssafy.a301.interview.service.AiResultService;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import com.ssafy.a301.interview.service.InterviewCapacity;
 import com.ssafy.a301.interview.service.InvalidAiResultException;
+import com.ssafy.a301.interview.service.TrackRecordingCheck.FirstGroupQuestionStarted;
 import com.ssafy.a301.result.dto.ResultDtos.ReplayResponse;
 import com.ssafy.a301.result.dto.ResultDtos.ReplaySegment;
 import com.ssafy.a301.result.dto.ResultDtos.VideoStatus;
@@ -95,6 +96,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -109,6 +112,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@RecordApplicationEvents
 @Import(InMemorySessionRuntimeStore.Config.class)
 class InterviewGroupIntegrationTest {
     private static final String PASSWORD = "abcd1234";
@@ -1930,6 +1934,43 @@ class InterviewGroupIntegrationTest {
                 .thenReturn(Optional.of(new GroupPresence(false, Set.of(a, b))));
         absences.reconcile(OffsetDateTime.now().plusMinutes(1));
         assertThat(groupStatus(group.groupId())).isEqualTo("START_FAILED");
+    }
+
+    @Test
+    void firstVideoQuestionPublishesOneRecordingCheck(ApplicationEvents events) throws Exception {
+        ReadyGroup group = readyGroup(2);
+        mvc.perform(startRequest(group.host(), group.groupId())).andExpect(status().isOk());
+        List<Long> order = sessionIdsByTurnOrder(group.groupId());
+        long first = order.getFirst();
+        String initial = questionStarted(first, 1, turnVersion(group.groupId()));
+        assertThat(handle(initial)).isEqualTo(Outcome.SAVED);
+        assertThat(handle(initial)).isEqualTo(Outcome.DISCARDED);
+        handle(questionSpoken(first, 1, turnVersion(group.groupId())));
+        handle(answerCompleted(first, 1, turnVersion(group.groupId())));
+        handle(followupDecided(first, 1, turnVersion(group.groupId()), false));
+        assertThat(handle(questionStarted(order.getLast(), 1, turnVersion(group.groupId()))))
+                .isEqualTo(Outcome.SAVED);
+
+        OffsetDateTime groupStart = groups.findById(group.groupId()).orElseThrow().getStartedAt();
+        assertThat(events.stream(FirstGroupQuestionStarted.class))
+                .singleElement()
+                .satisfies(
+                        event -> {
+                            assertThat(event.groupId()).isEqualTo(group.groupId());
+                            assertThat(event.sessionIds())
+                                    .containsExactlyInAnyOrderElementsOf(order);
+                            assertThat(event.startedAt()).isEqualTo(groupStart);
+                        });
+    }
+
+    @Test
+    void firstChatQuestionDoesNotPublishRecordingCheck(ApplicationEvents events) throws Exception {
+        ReadyGroup group = readyGroup(2, "CHAT");
+        mvc.perform(startRequest(group.host(), group.groupId())).andExpect(status().isOk());
+        long first = sessionIdsByTurnOrder(group.groupId()).getFirst();
+        assertThat(handle(questionStarted(first, 1, turnVersion(group.groupId()))))
+                .isEqualTo(Outcome.SAVED);
+        assertThat(events.stream(FirstGroupQuestionStarted.class)).isEmpty();
     }
 
     private OffsetDateTime askedAt(long questionId) {
