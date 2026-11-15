@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AnimatePresence, motion } from "motion/react";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 
 import { useRequestKey } from "@/components/use-request-key";
@@ -47,6 +47,15 @@ export function GroupCreateForm({
     defaultValues: { ...initial, capacity: 3, jobCategory: "DEVELOPMENT" },
   });
   const applicationId = useWatch({ control: form.control, name: "applicationId" });
+  // 지원서 쓰기에서 저장하고 복귀하면 주소의 지원서가 새 지원서로 변경된다.
+  // 한 번 본 화면은 상태를 살려 다시 보여 주므로(cacheComponents), 지원서 칸만 변경하고 인원 · 직군은 고른 값을 유지한다.
+  // 다시 보여 줄 때 효과도 다시 실행되므로, 주소의 지원서가 같으면 고른 지원서를 유지한다.
+  const seenApplicationId = useRef(initial.applicationId);
+  useEffect(() => {
+    if (initial.applicationId === seenApplicationId.current) return;
+    seenApplicationId.current = initial.applicationId;
+    form.setValue("applicationId", initial.applicationId);
+  }, [form, initial.applicationId]);
 
   const submit = form.handleSubmit((values) =>
     startTransition(async () => {
@@ -76,6 +85,7 @@ export function GroupCreateForm({
                 applications={applications}
                 value={field.value}
                 onChange={field.onChange}
+                writeFrom={{ applicationId, persona: initial.persona, mode: initial.mode }}
               />
             )}
           />

@@ -6,6 +6,7 @@ import {
   applicationNewPath,
   applicationPath,
   applicationsPath,
+  groupInvitePath,
   inquiriesPath,
   interviewerPath,
   practiceSelectPath,
@@ -83,8 +84,24 @@ describe("applicationNewPath · 지원서 쓰기 주소", () => {
     it.each([
       { from: "practice", expected: "/applications/new?from=practice" },
       { from: "applications", expected: "/applications/new" },
-    ] as const)("연 곳이 '$from'이면 '$expected'다", ({ from, expected }) => {
+      {
+        from: { applicationId: 12, persona: "DEVIL", mode: "VIDEO" },
+        expected: "/applications/new?from=group&applicationId=12&persona=DEVIL&mode=VIDEO",
+      },
+      {
+        from: { inviteCode: "K7Q2ZP" },
+        expected: "/applications/new?from=invite&inviteCode=K7Q2ZP",
+      },
+    ] as const)("연 곳에 따라 '$expected'다", ({ from, expected }) => {
       expect(applicationNewPath(from)).toBe(expected);
+    });
+  });
+});
+
+describe("groupInvitePath · G03 초대 주소", () => {
+  describe("경계값", () => {
+    it("초대 코드는 주소 한 칸으로 인코딩해 다른 경로로 넘어가지 않게 한다", () => {
+      expect(groupInvitePath("../x?y")).toBe("/groups/invite/..%2Fx%3Fy");
     });
   });
 });

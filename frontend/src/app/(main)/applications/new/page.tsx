@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import { Suspense } from "react";
 
 import { getCompanies } from "@/lib/application/companies";
-import type { ApplicationWriteFrom } from "@/lib/routes";
+import { parseApplicationWriteFrom } from "@/lib/application/write-from";
 import type { CompanyItem } from "@/types/api";
 
 import { ApplicationWriteForm } from "./_components/application-write-form";
@@ -11,7 +11,8 @@ import { ApplicationWriteForm } from "./_components/application-write-form";
 export const metadata: Metadata = { title: "지원서 쓰기 · 한끗" };
 
 // 지원서 쓰기. 기준: Figma 지원서 쓰기(화이트 · 다크) · 기획 메모 지원서 쓰기(들어오는 곳: S03 [+ 추가하기] · 지원 관리 [+ 지원서 쓰기])
-// · 사용자 결정(2026-10-29: 저장 뒤 · [← 뒤로]는 들어온 곳으로). 어디서 왔는지는 주소의 from(practice)으로 받는다.
+// · 사용자 결정(2026-10-29: 저장 뒤 · [← 뒤로]는 들어온 곳으로). 어디서 왔는지는 주소의 from(practice · group · invite)으로 구분한다.
+// · 사용자 결정(2026-11-15: G02 · G03 [+ 추가하기]로 들어오면 저장 뒤 · [← 뒤로] 모두 그 그룹 화면으로)
 // · Swagger 4.7 회사 목록 · 사용자 결정(2026-11-03: 회사 목록을 못 불러오면 회사명은 일반 입력칸으로 쓴다)
 async function loadCompanies(): Promise<CompanyItem[]> {
   try {
@@ -29,8 +30,7 @@ async function WriteForm({
   searchParams,
 }: Readonly<Pick<PageProps<"/applications/new">, "searchParams">>) {
   const [params, companies] = await Promise.all([searchParams, loadCompanies()]);
-  const from: ApplicationWriteFrom = params.from === "practice" ? "practice" : "applications";
-  return <ApplicationWriteForm from={from} companies={companies} />;
+  return <ApplicationWriteForm from={parseApplicationWriteFrom(params)} companies={companies} />;
 }
 
 export default function ApplicationNewPage({ searchParams }: PageProps<"/applications/new">) {

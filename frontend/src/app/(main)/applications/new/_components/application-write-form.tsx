@@ -25,7 +25,7 @@ import {
   QUESTION_MAX,
   type ApplicationValues,
 } from "@/lib/application/schemas";
-import { ROUTES, type ApplicationWriteFrom } from "@/lib/routes";
+import { applicationWriteBackPath, type ApplicationWriteFrom } from "@/lib/routes";
 import type { CompanyItem } from "@/types/api";
 
 import { CompanyCombobox } from "./company-combobox";
@@ -361,10 +361,7 @@ function WriteForm({
         </div>
       </div>
 
-      <PracticeActionBar
-        backHref={from === "practice" ? ROUTES.practice : ROUTES.applications}
-        backLabel="뒤로"
-      >
+      <PracticeActionBar backHref={applicationWriteBackPath(from)} backLabel="뒤로">
         <PracticeNextButton disabled={!isValid} pending={isSubmitting} arrow={false}>
           저장하기
         </PracticeNextButton>

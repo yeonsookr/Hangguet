@@ -11,20 +11,17 @@ import {
   toFormActionResult,
   type FormActionResult,
 } from "@/lib/api/problem-detail";
-import {
-  applicationPath,
-  practiceSelectPath,
-  ROUTES,
-  type ApplicationWriteFrom,
-} from "@/lib/routes";
+import { applicationWriteSavedPath, ROUTES, type ApplicationWriteFrom } from "@/lib/routes";
 import type { ApplicationCreateRequest, ApplicationResponse } from "@/types/api";
 
 import { APPLICATION_FIELDS, applicationSchema, type ApplicationValues } from "./schemas";
+import { verifyApplicationWriteFrom } from "./write-from";
 
 // 기준: Swagger 4.1 지원서 작성(POST /applications → 201 ApplicationResponse · 400 VALIDATION_FAILED(coverLetterItems: 질문을
 // 만들기 어려운 자기소개서) · 503 COVER_LETTER_CHECK_UNAVAILABLE) · 4.5 지원서 삭제(DELETE /applications/{applicationId} → 204
 // · 404 APPLICATION_NOT_FOUND, 면접에 쓴 지원서도 지운다) · 공통 실패 응답 ProblemDetail
-// · 사용자 결정(2026-10-29: 저장 뒤 들어온 곳으로 — 지원 관리면 새 지원서 상세, S03이면 새 지원서를 골라 둔 S03.
+// · 사용자 결정(2026-10-29: 저장 뒤 들어온 곳으로 — 지원 관리면 새 지원서 상세, S03이면 새 지원서를 선택한 S03,
+//   2026-11-15부터 G02 · G03이면 새 지원서를 선택한 그 그룹 화면.
 //   삭제에 실패하면 모달 안에 서버 문구, 성공이면 목록으로)
 // · Next 16 refresh(서버 액션 전용): 응답에 x-action-revalidated를 실어 클라이언트가 BFCache를 비우게 한다
 //   (server-action-reducer → invalidateBfCache). redirect만 하면 뒤로 가기가 저장 · 삭제 전의 4.3 목록(지원 관리 · S03)을 다시 보여 준다.
@@ -51,8 +48,9 @@ export async function createApplication(
   // 뒤로 가기로 돌아간 지원 관리 목록 · S03이 새 지원서를 담은 4.3을 다시 받게 한다(redirect가 던지기 전에 불러야 한다).
   refresh();
   // 기록을 바꿔치기(replace)해, 뒤로 가기로 저장한 내용이 든 지원서 쓰기에 돌아가 같은 지원서를 또 만들지 않게 한다.
+  // 서버 액션 인자는 브라우저가 전송하므로 복귀 위치를 다시 검사한다.
   redirect(
-    from === "practice" ? practiceSelectPath(data.id, true) : applicationPath(data.id),
+    applicationWriteSavedPath(verifyApplicationWriteFrom(from), data.id),
     RedirectType.replace,
   );
 }

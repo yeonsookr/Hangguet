@@ -1,5 +1,6 @@
 // 기준: Figma [초안] G02 그룹 만들기(484:2318) · BE Swagger 10.1 그룹 만들기(Idempotency-Key)
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createGroup } from "@/lib/group/actions";
@@ -85,6 +86,54 @@ describe("GroupCreateForm · G02 그룹 만들기", () => {
           },
           "key-1",
         );
+      });
+    });
+
+    describe("상태 변화", () => {
+      it("지원서 쓰기에서 저장하고 복귀해 주소의 지원서가 변경되면 지원서만 변경하고 인원 · 직군은 유지한다", async () => {
+        const { rerender } = renderForm();
+        fireEvent.click(screen.getByRole("radio", { name: "기획" }));
+        fireEvent.click(screen.getByRole("radio", { name: "2명" }));
+
+        rerender(
+          <GroupCreateForm
+            applications={APPLICATIONS}
+            initial={{ applicationId: 15, persona: "DEVIL", mode: "CHAT" }}
+          />,
+        );
+        await act(async () => fireEvent.click(createButton()));
+
+        expect(createGroup).toHaveBeenCalledWith(
+          {
+            applicationId: 15,
+            persona: "DEVIL",
+            mode: "CHAT",
+            capacity: 2,
+            jobCategory: "PLANNING",
+          },
+          "key-1",
+        );
+      });
+
+      it("화면을 다시 보여 줘도 주소의 지원서가 같으면 고른 지원서를 유지한다", async () => {
+        const view = (mode: "visible" | "hidden") => (
+          <Activity mode={mode}>
+            <GroupCreateForm
+              applications={APPLICATIONS}
+              initial={{ applicationId: 12, persona: "DEVIL", mode: "CHAT" }}
+            />
+          </Activity>
+        );
+        const { rerender } = render(view("visible"));
+        fireEvent.click(screen.getByRole("button", { name: /^내 지원서/ }));
+        fireEvent.click(screen.getByRole("radio", { name: /○○전자/ }));
+        fireEvent.click(screen.getByRole("button", { name: "선택" }));
+
+        rerender(view("hidden"));
+        rerender(view("visible"));
+        await act(async () => fireEvent.click(createButton()));
+
+        expect(vi.mocked(createGroup).mock.calls[0][0].applicationId).toBe(15);
       });
     });
 

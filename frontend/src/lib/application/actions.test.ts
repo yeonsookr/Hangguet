@@ -1,12 +1,14 @@
 // @vitest-environment node
 // 기준: Swagger 4.1 지원서 작성(201 · 400 VALIDATION_FAILED coverLetterItems) · 4.5 지원서 삭제(204 · 404 APPLICATION_NOT_FOUND)
 // · 사용자 결정(2026-10-29: 저장 뒤 들어온 곳으로, 삭제 실패면 모달 안 서버 문구 · 성공이면 목록으로)
+// · 사용자 결정(2026-11-15: G02 · G03에서 열었으면 저장 뒤 그 그룹 화면으로)
 import { describe, expect, it, vi } from "vitest";
 
 import { refresh } from "next/cache";
 import { redirect, RedirectType } from "next/navigation";
 
 import { RETRY_LATER } from "@/lib/api/problem-detail";
+import type { ApplicationWriteFrom } from "@/lib/routes";
 import type { ApplicationResponse } from "@/types/api";
 import { axiosNoResponse, axiosProblem } from "@/test/axios-problem";
 import { RedirectError } from "@/test/next-navigation";
@@ -85,6 +87,22 @@ describe("createApplication · 지원서 작성", () => {
       );
     });
 
+    it("G02에서 열었으면 고른 면접관 · 방식을 유지한 채 새 지원서를 선택한 G02로 이동한다", async () => {
+      api.post.mockResolvedValue({ data: CREATED });
+
+      await expect(
+        createApplication(VALUES, { applicationId: 12, persona: "DEVIL", mode: "VIDEO" }),
+      ).rejects.toThrow(redirectTo("/groups/new?applicationId=13&persona=DEVIL&mode=VIDEO"));
+    });
+
+    it("G03에서 열었으면 같은 초대 코드의 G03으로 이동한다", async () => {
+      api.post.mockResolvedValue({ data: CREATED });
+
+      await expect(createApplication(VALUES, { inviteCode: "K7Q2ZP" })).rejects.toThrow(
+        redirectTo("/groups/invite/K7Q2ZP"),
+      );
+    });
+
     it("저장에 성공하면 이동하기 전에 화면을 다시 그린다", async () => {
       api.post.mockResolvedValue({ data: CREATED });
 
@@ -101,6 +119,15 @@ describe("createApplication · 지원서 작성", () => {
       });
       expect(api.post).not.toHaveBeenCalled();
       expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it("브라우저가 전송한 복귀 위치의 면접관 값이 맞지 않으면 지원 관리의 새 지원서 상세로 이동한다", async () => {
+      api.post.mockResolvedValue({ data: CREATED });
+      const tampered = { applicationId: 12, persona: "../../x", mode: "VIDEO" };
+
+      await expect(
+        createApplication(VALUES, tampered as unknown as ApplicationWriteFrom),
+      ).rejects.toThrow(redirectTo("/applications/13"));
     });
   });
 

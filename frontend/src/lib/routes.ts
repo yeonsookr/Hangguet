@@ -75,7 +75,8 @@ export const groupNewPath = (applicationId: number, persona: Persona, mode: Mode
 export const groupPath = (groupId: number) => `/groups/${groupId}`;
 
 /** G03 초대 확인 · 참가(10.2 · 10.3). 대기실의 [초대 링크 복사]가 이 주소를 복사한다. */
-export const groupInvitePath = (inviteCode: string) => `/groups/invite/${inviteCode}`;
+export const groupInvitePath = (inviteCode: string) =>
+  `/groups/invite/${encodeURIComponent(inviteCode)}`;
 
 /** S05 장치 점검(화상). S05-1에서 만든 면접(5.1)의 id를 들고 간다. */
 export const devicesPath = (sessionId: number) =>
@@ -116,12 +117,39 @@ export function applicationPath(applicationId: number, page = 0) {
   return `${ROUTES.applications}/${applicationId}${query}`;
 }
 
-/** 지원서 쓰기를 어디서 열었는지. 저장 뒤 · [← 뒤로]가 이곳으로 돌아간다(사용자 결정 2026-10-29) */
-export type ApplicationWriteFrom = "applications" | "practice";
+/** 지원서 쓰기를 연 그룹 화면. G02는 그때 고른 지원서 · 면접관 · 방식, G03은 초대 코드로 복귀한다 */
+export type GroupWriteFrom =
+  { applicationId: number; persona: Persona; mode: Mode } | { inviteCode: string };
 
-/** 지원서 쓰기. S03 [+ 추가하기]로 열 때는 from=practice를 붙인다. */
-export const applicationNewPath = (from: ApplicationWriteFrom = "applications") =>
-  from === "practice" ? `${ROUTES.applicationNew}?from=practice` : ROUTES.applicationNew;
+/** 지원서 쓰기를 어디서 열었는지. 저장 뒤 · [← 뒤로]가 이곳으로 돌아간다(사용자 결정 2026-10-29) */
+export type ApplicationWriteFrom = "applications" | "practice" | GroupWriteFrom;
+
+/** 지원서 쓰기. S03 [+ 추가하기]는 from=practice, G02 · G03 [+ 추가하기]는 복귀할 그룹 화면의 값을 붙인다. */
+export function applicationNewPath(from: ApplicationWriteFrom = "applications") {
+  if (from === "applications") return ROUTES.applicationNew;
+  if (from === "practice") return `${ROUTES.applicationNew}?from=practice`;
+  if ("inviteCode" in from) {
+    return `${ROUTES.applicationNew}?from=invite&inviteCode=${encodeURIComponent(from.inviteCode)}`;
+  }
+  return `${ROUTES.applicationNew}?from=group&applicationId=${from.applicationId}&persona=${from.persona}&mode=${from.mode}`;
+}
+
+/** 지원서 쓰기 [← 뒤로]의 이동 위치 */
+export function applicationWriteBackPath(from: ApplicationWriteFrom) {
+  if (from === "applications") return ROUTES.applications;
+  if (from === "practice") return ROUTES.practice;
+  if ("inviteCode" in from) return groupInvitePath(from.inviteCode);
+  return groupNewPath(from.applicationId, from.persona, from.mode);
+}
+
+/** 지원서 쓰기 저장 뒤 이동 위치. 지원 관리는 새 지원서 상세, 그 밖에는 새 지원서를 선택한 화면이다 */
+export function applicationWriteSavedPath(from: ApplicationWriteFrom, applicationId: number) {
+  if (from === "applications") return applicationPath(applicationId);
+  if (from === "practice") return practiceSelectPath(applicationId, true);
+  // G03은 지원서 목록이 최신 작성순이고 첫 지원서를 선택하므로, 막 저장한 지원서가 선택되어 있다
+  if ("inviteCode" in from) return groupInvitePath(from.inviteCode);
+  return groupNewPath(applicationId, from.persona, from.mode);
+}
 
 /** S09 마이페이지의 스트릭 달력을 month(YYYY-MM) 달로 연다. */
 export const mypagePath = (month: string) => `${ROUTES.mypage}?month=${month}`;
