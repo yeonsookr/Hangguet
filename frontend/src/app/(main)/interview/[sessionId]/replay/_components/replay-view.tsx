@@ -8,7 +8,7 @@ import { MaskIcon } from "@/components/mask-icon";
 import { useMediaQuery } from "@/components/use-media-query";
 import { useOnline } from "@/components/use-online";
 import { PERSONAS } from "@/lib/interview/personas";
-import { itemIndexAt, monthDayKst, questionOffset } from "@/lib/result/format";
+import { itemIndexAt, monthDayKst, questionOffsets } from "@/lib/result/format";
 import { timelineSeries } from "@/lib/result/timeline";
 import { resultPath } from "@/lib/routes";
 import type { ReplayResponse } from "@/types/api";
@@ -21,7 +21,8 @@ import { PLAYBACK_RATES, PlayerControls, VideoScreen, type PlayerState } from ".
 // 기준: Figma S07-1 면접 다시보기(18:4478: Body 좌우 80 · 위 24 · 간격 20, Head — '‹ 결과로' 14 SemiBold text-3 · chevron-left 16
 // · '면접 다시보기' 30 ExtraBold 행간 1.3 · 오른쪽 메타 14 SemiBold text-3, Main — 플레이어 860 · 간격 24 · 질문 목록 396)
 // · Swagger 6.4 ReplayResponse(persona · companyName · jobTitle · startedAt(상단 날짜) · videoUrl · items)
-// · ReplayItem.questionCreatedAt(recordingStartedAt(null이면 startedAt)과의 차이(초)가 영상 속 질문 위치) · 기획 메모 S07-1(18:3638: 질문 목록 클릭 → 영상이 해당
+// · ReplayItem.questionCreatedAt(recordingStartedAt(null이면 startedAt)과의 차이(초)가 영상 속 질문 위치)
+// · ReplayResponse.segments(그룹 화상 면접은 본인 답변 구간만 이어 붙인 영상이라 질문 위치가 그 질문 구간의 videoStart) · 기획 메모 S07-1(18:3638: 질문 목록 클릭 → 영상이 해당
 // 질문 시점으로 점프, 재생 중인 질문이 오른쪽 목록에서 강조 + 자막 동기화)
 // · 사용자 결정(2026-10-22: 질문 목록은 맨 위 카드부터 자막 상자 맨 아래까지의 높이에 맞추고 넘치면 스크롤)
 // · 사용자 결정(2026-10-26, 모바일(sm 미만)): 영상 아래 자막 상자는 빼고 질문 목록(펼치면 답변)으로 본다.
@@ -55,9 +56,7 @@ export function ReplayView({ replay }: Readonly<{ replay: ReplayResponse }>) {
 /** @param initial 처음에 펼칠 질문. 없으면 -1 */
 function Replay({ replay, initial }: Readonly<{ replay: ReplayResponse; initial: number }>) {
   const persona = PERSONAS.find((info) => info.persona === replay.persona);
-  // 영상 0초 기준. 녹화 시작 시각이 없으면(채팅 · 이전 면접) 면접 시작 시각을 쓴다(API 명세 6.4)
-  const recordingStart = replay.recordingStartedAt ?? replay.startedAt;
-  const offsets = replay.items.map((item) => questionOffset(recordingStart, item));
+  const offsets = questionOffsets(replay);
   const video = useRef<HTMLVideoElement>(null);
   // 처음에 펼친 질문이 있으면 영상도 그 질문 시점에서 시작한다
   const startTime = initial >= 0 && replay.videoUrl !== null ? offsets[initial] : 0;

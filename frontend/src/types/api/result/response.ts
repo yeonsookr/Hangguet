@@ -148,6 +148,18 @@ export interface ReplayTimeline {
 /** 6.4 녹화 영상 상태 */
 export type VideoStatus = "READY" | "MERGING" | "FAILED";
 
+/** 6.4 그룹 화상 면접의 본인 답변 구간 하나 */
+export interface ReplaySegment {
+  /** 질문 순서 */
+  seq: number;
+  /** 이어 붙인 영상에서 구간이 시작하는 위치(초, 소수 셋째 자리). 그 질문의 마커 */
+  videoStart: number;
+  /** 이어 붙인 영상에서 구간이 끝나는 위치(초) */
+  videoEnd: number;
+  /** 구간이 시작한 원래 시각(질문을 낸 시각) */
+  startedAt: OffsetDateTime;
+}
+
 /** 6.4 다시보기 (200) */
 export interface ReplayResponse {
   /** 면접 id */
@@ -169,6 +181,8 @@ export interface ReplayResponse {
   videoUrl: string | null;
   /** 질문 순 */
   items: ReplayItem[];
+  /** 그룹 화상 면접만. 본인 답변 구간만 이어 붙인 영상의 구간 목록(시간 순). 개인 면접 · 채팅이면 null */
+  segments: ReplaySegment[] | null;
 }
 
 // 6.1 녹화 업로드 주소(200)는 공통 UploadUrlResponse(../common)

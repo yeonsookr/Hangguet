@@ -1,6 +1,7 @@
 // @vitest-environment node
 // 기준: 기획 메모 S07(질문별 피드백은 첫 번째 WEAK · NORMAL 질문만 펼친다) · ResultResponse.startedAt · endedAt
 // · ReplayItem.questionCreatedAt(녹화 시작과의 차이가 영상 속 질문 위치) · 자막은 questionCreatedAt ≤ 위치 < 다음 질문
+// · ReplayResponse.segments(그룹 화상 면접의 질문 위치는 그 질문 구간의 videoStart, 개인 면접 · 채팅은 null)
 import { describe, expect, it } from "vitest";
 
 import { REPLAY, RESULT } from "@/test/result-examples";
@@ -11,6 +12,7 @@ import {
   itemIndexAt,
   monthDayKst,
   questionOffset,
+  questionOffsets,
 } from "./format";
 
 describe("durationMinutes · 면접 시간(분)", () => {
@@ -59,6 +61,60 @@ describe("questionOffset · 영상 속 질문 위치", () => {
       const early = { ...REPLAY.items[0], questionCreatedAt: "2026-10-15T12:00:01+09:00" };
 
       expect(questionOffset(REPLAY.recordingStartedAt, early)).toBe(0);
+    });
+  });
+});
+
+describe("questionOffsets · 질문마다 영상 속 위치", () => {
+  // 그룹 화상 면접: 본인 답변 구간 5개를 이어 붙인 영상(웹 Swagger 6.4 segments)
+  const segment = (seq: number, videoStart: number, videoEnd: number) => ({
+    seq,
+    videoStart,
+    videoEnd,
+    startedAt: REPLAY.items[seq - 1].questionCreatedAt,
+  });
+  const GROUP = {
+    ...REPLAY,
+    segments: [
+      segment(1, 0, 95.42),
+      segment(2, 95.42, 210),
+      segment(3, 210, 330.5),
+      segment(4, 330.5, 452),
+      segment(5, 452, 560),
+    ],
+  };
+
+  describe("정상 처리", () => {
+    it("개인 면접(구간 없음)은 녹화 시작과 질문 시각의 차이를 반환한다", () => {
+      expect(questionOffsets(REPLAY)).toEqual(
+        REPLAY.items.map((item) => questionOffset(REPLAY.recordingStartedAt, item)),
+      );
+    });
+
+    it("그룹 화상 면접은 질문 시각이 아니라 그 질문 구간의 시작 위치를 반환한다", () => {
+      expect(questionOffsets(GROUP)).toEqual([0, 95.42, 210, 330.5, 452]);
+    });
+  });
+
+  describe("경계값", () => {
+    it("구간이 없는 질문은 다음 구간의 시작 위치로 정한다", () => {
+      const missing = { ...GROUP, segments: GROUP.segments.filter((s) => s.seq !== 3) };
+
+      expect(questionOffsets(missing)).toEqual([0, 95.42, 330.5, 330.5, 452]);
+    });
+
+    it("마지막 질문의 구간이 없으면 마지막 구간의 끝 위치로 정한다", () => {
+      const missing = { ...GROUP, segments: GROUP.segments.filter((s) => s.seq !== 5) };
+
+      expect(questionOffsets(missing)).toEqual([0, 95.42, 210, 330.5, 452]);
+    });
+
+    it("채팅 면접이면 구간이 와도 질문 시각으로 위치를 구한다", () => {
+      const chat = { ...GROUP, mode: "CHAT" as const, recordingStartedAt: null };
+
+      expect(questionOffsets(chat)).toEqual(
+        REPLAY.items.map((item) => questionOffset(REPLAY.startedAt, item)),
+      );
     });
   });
 });
