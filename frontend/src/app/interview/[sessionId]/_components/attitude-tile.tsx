@@ -9,7 +9,9 @@ import { useInterviewStore } from "@/stores/interview-store";
 
 // 기준: Figma 인상 점수 타일(531:2386 S06 측정 중 · 531:2475 상태 모음: 측정 중 · 얼굴 확인 중 · 대기 · 접힘
 // · 536:2358 / 536:2396 모바일 접힘 · 펼침) · AI 명세 6.3 interview.attitude(0~100, 얼굴을 확인할 수 없으면 null)
-// · 사용자 결정(2026-11-12: 내 카메라 아래 · 숫자 하나와 선 하나 · 설명 문구 없음 · 최근 30초 · 처음에는 접힘)
+// · 사용자 결정(2026-11-12: 내 카메라 아래 · 얼굴 하나와 선 하나 · 설명 문구 없음 · 최근 30초 · 처음에는 접힘)
+// · 사용자 결정(2026-11-16: 숫자 대신 5단계 얼굴 · 보통 45~55 · 2 · 4단계는 보통에서 ±15까지
+//   · 좋을수록 초록, 나쁠수록 빨강, 보통은 흰색 · 그래프는 그대로)
 
 /** 대기: 답할 차례가 아니다 · 측정 중: 마지막 점수가 있다 · 얼굴 확인 중: 답하는 중인데 마지막 점수가 없다(null) */
 type AttitudeStatus = "idle" | "measuring" | "checking";
@@ -18,6 +20,25 @@ const STATUS_LABEL: Record<AttitudeStatus, string> = {
   idle: "대기",
   measuring: "측정 중",
   checking: "얼굴 확인 중",
+};
+
+type AttitudeLevel = 1 | 2 | 3 | 4 | 5;
+
+/** 점수(0~100)를 5단계로 나눈다. 50에서 5점 이내는 보통(3), 20점 이내는 2 · 4, 그 밖은 1 · 5 */
+export function attitudeLevel(score: number): AttitudeLevel {
+  const gap = Math.abs(score - 50);
+  if (gap <= 5) return 3;
+  if (gap <= 20) return score > 50 ? 4 : 2;
+  return score > 50 ? 5 : 1;
+}
+
+/** 단계별 얼굴 색. 1 · 5는 어두운 화면의 danger · success 토큰, 2 · 4는 그 색을 흰색과 섞어 옅게 한 것이다 */
+const LEVEL_COLOR: Record<AttitudeLevel, string> = {
+  1: "text-[#ff6b76]",
+  2: "text-[#ffa9b0]",
+  3: "text-white",
+  4: "text-[#9ae9c2]",
+  5: "text-[#3dd68c]",
 };
 
 /** 받은 점수와 답하는 중인지로 타일 상태와 보여 줄 점수(마지막으로 받은 숫자)를 정한다 */
@@ -37,7 +58,9 @@ export function AttitudeTile({
   const open = useInterviewStore((state) => state.attitudeOpen);
   const setOpen = useInterviewStore((state) => state.setAttitudeOpen);
   const { status, score } = attitudeView(samples, answering);
-  const shown = score === null ? "–" : String(score);
+  const level = score === null ? null : attitudeLevel(score);
+  const measuring = status === "measuring";
+  const levelText = level === null ? "" : `5단계 중 ${level}단계`;
 
   const card = (
     <div className="rounded-[18px] border border-white/10 bg-[rgba(14,16,22,0.8)] px-3.5 pt-3 pb-3.5 backdrop-blur-[16px] md:rounded-[20px] md:px-4 md:pt-3.5 md:pb-4">
@@ -56,20 +79,11 @@ export function AttitudeTile({
         </span>
         <ToggleButton open onClick={() => setOpen(false)} />
       </div>
-      <p className="flex items-baseline gap-1">
-        <span
-          className={`text-[32px] leading-tight font-bold tabular-nums md:text-[40px] ${status === "measuring" ? "text-white" : "text-white/35"}`}
-        >
-          {shown}
+      <p className="flex h-10 items-center md:h-[50px]">
+        <AttitudeFace level={level} active={measuring} className="size-8 md:size-10" />
+        <span className="sr-only">
+          {STATUS_LABEL[status]} {levelText}
         </span>
-        {score !== null && (
-          <span
-            className={`text-xs font-bold md:text-sm ${status === "measuring" ? "text-white/50" : "text-white/25"}`}
-          >
-            점
-          </span>
-        )}
-        <span className="sr-only">{STATUS_LABEL[status]}</span>
       </p>
       <div className="mt-1.5 h-8 md:h-11">
         {status === "idle" ? (
@@ -86,10 +100,10 @@ export function AttitudeTile({
       <span className="text-xs leading-normal font-bold text-white/70 md:text-[13px]">
         인상 점수
       </span>
-      <span className="ml-auto text-sm font-bold text-white tabular-nums md:text-[15px]">
-        {shown}
+      <AttitudeFace level={level} active={measuring} className="ml-auto size-5 md:size-6" />
+      <span className="sr-only">
+        {STATUS_LABEL[status]} {levelText}
       </span>
-      <span className="sr-only">{STATUS_LABEL[status]}</span>
       <ToggleButton open={false} onClick={() => setOpen(true)} />
     </div>
   );
@@ -152,6 +166,42 @@ function AttitudeTrend({
         </AreaChart>
       </ResponsiveContainer>
     </div>
+  );
+}
+
+/** 단계별 입 모양. 눈은 모두 같고 입만 다르다. 1 · 5단계는 입을 벌린 모양이라 채운다 */
+const MOUTH: Record<AttitudeLevel, { d: string; open: boolean }> = {
+  1: { d: "M10.6 23.2 Q16 16.6 21.4 23.2 Z", open: true },
+  2: { d: "M11 21.6 Q16 19 21 21.6", open: false },
+  3: { d: "M11.2 20.6 L20.8 20.6", open: false },
+  4: { d: "M11 19.4 Q16 22.6 21 19.4", open: false },
+  5: { d: "M10.6 18.4 Q16 25.4 21.4 18.4 Z", open: true },
+};
+
+/** 인상 얼굴. 측정 중에만 단계 색을 쓰고, 그 밖에는 흐리게 둔다. 점수가 없으면 보통 얼굴을 흐리게 보인다 */
+function AttitudeFace({
+  level,
+  active,
+  className,
+}: Readonly<{ level: AttitudeLevel | null; active: boolean; className: string }>) {
+  const mouth = MOUTH[level ?? 3];
+  const color = active && level !== null ? LEVEL_COLOR[level] : "text-white/35";
+  return (
+    <svg
+      viewBox="0 0 32 32"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={`shrink-0 ${color} ${className}`}
+    >
+      <circle cx="16" cy="16" r="13" />
+      <circle cx="11.6" cy="13.4" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="20.4" cy="13.4" r="1.3" fill="currentColor" stroke="none" />
+      <path d={mouth.d} fill={mouth.open ? "currentColor" : "none"} />
+    </svg>
   );
 }
 
