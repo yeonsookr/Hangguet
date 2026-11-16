@@ -89,18 +89,24 @@ class FakeChat:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "evaluate-feedback-v8"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "evaluate-feedback-v9"
 
 
 # 기준: AI 명세 4장 WRITING_FEEDBACK(면접관의 2장 인재상 기준 중 답변에 드러난 것을 중심으로,
-# 판정 결과의 관점은 짧게 작성)
+# 판정 결과의 관점은 짧게 작성 · 고칠 점은 판정 단계가 가장 낮은 항목의 부족점 하나)
 VIEWPOINT = "답변마다 다음 기준 중 답변에 드러난 것을 먼저 고르고, 그 기준을 중심으로 작성한다"
 SHOWN_FIRST = "- shownCriteria: 위 기준 중 답변에 드러난 기준의 이름을 그대로 작성한다"
 GOOD_POINT = (
-    "- goodPoint: shownCriteria가 있으면 그 기준 이름을 넣은 문장으로 시작하고, "
+    "- goodPoint: shownCriteria가 있으면 그 기준 이름을 넣되 기준 이름으로 문장을 시작하지 않고, "
     "판정 결과의 관점(직무 적합·논리·전달)은 그 뒤에 짧게 추가한다. "
     "shownCriteria가 비어 있으면 판정 결과의 관점에서 잘한 점을 작성하고, 비우지 않는다"
 )
+IMPROVE_ONE = (
+    "- improvePoint는 판정 단계가 가장 낮은 항목"
+    "(같으면 LOGIC, JOB_FIT, COVER_LETTER, DELIVERY 순)의 "
+    "판정 이유가 지적한 부족점 하나만 골라"
+)
+NO_DETAIL_DEMAND = "답변에 나온 수치 · 설정값의 세부 근거를 더 밝히라고 요구하지 않는다"
 NOT_SHOWN = "답변에서 보여 줄 수 있었던 기준의 이름을 그대로 넣어 보여 줄 방법을 작성한다"
 FACT_BASED = "위 기준에 대한 평가는 답변에 드러난 사실을 근거로 작성"
 
@@ -123,6 +129,8 @@ def test_feedback_centers_interviewer_criteria(
     assert not any(name in system for name, _ in other)
     assert SHOWN_FIRST in system
     assert GOOD_POINT in system
+    assert IMPROVE_ONE in system
+    assert NO_DETAIL_DEMAND in system
     assert NOT_SHOWN in system
     assert FACT_BASED in system
     assert '"shownCriteria": ["..."]' in system
@@ -515,6 +523,9 @@ def test_company_card_sections_of_interviewer_are_added(
     block = user["content"].split("[회사 정보(회사 카드)]\n")[1]
     assert json.loads(block) == {key: CARD[key] for key in sections}
     assert "핵심 부족점을 먼저 다루고, 회사 연결은 그 뒤에 덧붙인다" in system["content"]
+    assert (
+        "회사 연결은 한 면접에서 회사 상황과 가장 직접 이어지는 답변 1~2개에만" in system["content"]
+    )
     assert "주어지지 않은 회사 사실은 작성하지 않는다" in system["content"]
 
 
