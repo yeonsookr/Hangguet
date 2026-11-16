@@ -7,7 +7,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { ApplicationRadioList } from "@/components/application/application-radio-list";
 import { cycleTabFocus } from "@/components/cycle-tab-focus";
 import { useLockScroll } from "@/components/use-lock-scroll";
-import { applicationNewPath } from "@/lib/routes";
+import { applicationNewPath, type GroupWriteFrom } from "@/lib/routes";
 import type { ApplicationListItem } from "@/types/api";
 
 // 기준: Figma [초안] G02 '내 지원서'(484:2500: bg-sub · 1px line 테두리 · 둥글기 12 · 여백 16 · 14, '회사 · 직무 (내 지원서)' 15 Medium
@@ -23,10 +23,13 @@ export function ApplicationPicker({
   applications,
   value,
   onChange,
+  writeFrom,
 }: Readonly<{
   applications: readonly ApplicationListItem[];
   value: number | null;
   onChange: (applicationId: number) => void;
+  /** [+ 추가하기]로 작성한 지원서를 저장한 뒤 복귀할 그룹 화면 */
+  writeFrom: GroupWriteFrom;
 }>) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -34,8 +37,8 @@ export function ApplicationPicker({
   const valueId = useId();
   const actionId = useId();
   const current = applications.find((item) => item.id === value);
-  // [+ 추가하기]는 S03과 같은 지원서 쓰기로 간다(저장 뒤 S03으로 돌아간다 · 사용자 결정 2026-10-29)
-  const addHref = applicationNewPath("practice");
+  // [+ 추가하기]는 S03과 같은 지원서 쓰기로 이동하고, 저장 뒤 · [← 뒤로] 모두 이 그룹 화면으로 복귀한다(사용자 결정 2026-11-15)
+  const addHref = applicationNewPath(writeFrom);
 
   function close() {
     setOpen(false);

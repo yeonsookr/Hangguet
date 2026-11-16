@@ -1,5 +1,6 @@
 // 기준: Figma [초안] G03 초대 확인 · 참가(484:2552) · BE Swagger 10.2 초대 확인 · 10.3 그룹 참가(Idempotency-Key)
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { joinGroup } from "@/lib/group/actions";
@@ -66,6 +67,52 @@ describe("InviteJoinForm · G03 초대 확인 · 참가", () => {
         fireEvent.click(screen.getByRole("radio", { name: "데이터·AI" }));
 
         expect(screen.getByText(MISMATCH)).toBeDefined();
+      });
+
+      it("지원서 쓰기에서 저장하고 복귀해 첫 지원서가 변경되면 지원서만 변경하고 직군은 유지한다", async () => {
+        const { rerender } = renderForm();
+        fireEvent.click(screen.getByRole("radio", { name: "데이터·AI" }));
+        const added = { ...APPLICATIONS[0], id: 21, companyName: "하늘물류" };
+
+        rerender(
+          <InviteJoinForm
+            inviteCode="K7Q2ZP"
+            invite={INVITE}
+            applications={[added, ...APPLICATIONS]}
+          />,
+        );
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+
+        expect(joinGroup).toHaveBeenCalledWith(
+          { inviteCode: "K7Q2ZP", applicationId: 21, jobCategory: "DATA_AI" },
+          "key-1",
+        );
+      });
+
+      it("[← 뒤로]로 복귀해 화면을 다시 보여 줘도 첫 지원서가 같으면 고른 지원서를 유지한다", async () => {
+        const older = { ...APPLICATIONS[0], id: 9, companyName: "○○전자" };
+        const view = (mode: "visible" | "hidden") => (
+          <Activity mode={mode}>
+            <InviteJoinForm
+              inviteCode="K7Q2ZP"
+              invite={INVITE}
+              applications={[...APPLICATIONS, older]}
+            />
+          </Activity>
+        );
+        const { rerender } = render(view("visible"));
+        fireEvent.click(screen.getByRole("button", { name: /^내 지원서/ }));
+        fireEvent.click(screen.getByRole("radio", { name: /○○전자/ }));
+        fireEvent.click(screen.getByRole("button", { name: "선택" }));
+
+        rerender(view("hidden"));
+        rerender(view("visible"));
+        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+
+        expect(joinGroup).toHaveBeenCalledWith(
+          { inviteCode: "K7Q2ZP", applicationId: 9, jobCategory: "DEVELOPMENT" },
+          "key-1",
+        );
       });
     });
 

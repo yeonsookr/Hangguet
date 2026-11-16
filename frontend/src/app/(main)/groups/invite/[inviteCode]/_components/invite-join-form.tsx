@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { AnimatePresence, motion } from "motion/react";
-import { useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { Controller, useForm, useWatch, type Resolver } from "react-hook-form";
 
 import { useRequestKey } from "@/components/use-request-key";
@@ -63,6 +63,16 @@ export function InviteJoinForm({
     control: form.control,
     name: ["jobCategory", "applicationId"],
   });
+  // 지원서 쓰기에서 저장하고 복귀하면 새 지원서가 목록(최신 작성순)의 첫 지원서가 된다.
+  // 한 번 본 화면은 상태를 살려 다시 보여 주므로(cacheComponents), 지원서 칸만 변경하고 직군은 고른 값을 유지한다.
+  // 다시 보여 줄 때 효과도 다시 실행되므로, [← 뒤로]로 복귀해 첫 지원서가 같으면 고른 지원서를 유지한다.
+  const firstApplicationId = applications[0]?.id ?? null;
+  const seenFirstId = useRef(firstApplicationId);
+  useEffect(() => {
+    if (firstApplicationId === seenFirstId.current) return;
+    seenFirstId.current = firstApplicationId;
+    if (firstApplicationId !== null) form.setValue("applicationId", firstApplicationId);
+  }, [form, firstApplicationId]);
   const personaName = PERSONAS.find((info) => info.persona === invite.persona)?.name;
 
   const submit = form.handleSubmit((values) =>
@@ -114,6 +124,7 @@ export function InviteJoinForm({
                 applications={applications}
                 value={field.value}
                 onChange={field.onChange}
+                writeFrom={{ inviteCode }}
               />
             )}
           />
