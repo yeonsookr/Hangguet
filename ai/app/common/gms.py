@@ -1,8 +1,8 @@
 """GMS(OpenAI 호환 chat completions)를 JSON 응답 형식으로 호출한다.
 
 AI 명세 5장의 「3회 재시도」는 첫 호출 뒤 재시도 3번, 즉 최대 4번 호출로 해석한다.
-재시도 대상은 타임아웃·429·5xx이고, 그 밖의 4xx는 요청 자체가 잘못된 것이라 재시도해도
-결과가 같으므로 즉시 실패로 처리한다.
+재시도 대상은 타임아웃·요청 전송을 마치기 전 연결 실패·429·5xx이고,
+그 밖의 4xx는 요청 자체가 잘못된 것이라 재시도해도 결과가 같으므로 즉시 실패로 처리한다.
 출력 구조 깨짐의 재시도는 응답을 검증하는 호출 측이 담당한다.
 전송 함수를 주입받으므로 테스트는 유료 호출 없이 동작한다.
 작업마다 BE 최대 대기 시간이 있으므로(AI 명세 5장) 호출 전마다 마감을 확인하는 with_deadline을
@@ -28,8 +28,7 @@ from app.common.versions import REGISTRY, VersionKind
 log = logging.getLogger(__name__)
 
 # 재시도 간격(초)과 요청 타임아웃(초).
-# 운영 응답 시간을 측정하기 전이라 GMS 일시 장애가
-# 해소될 때까지 대기할 수 있는 값으로 두었고, 측정 뒤 조정한다
+# 간격은 AI 명세 5장의 3회 재시도에 사용하며, GMS 일시 장애가 해소될 때까지 대기하기 위함이다
 BACKOFF_SECONDS = (1.0, 2.0, 4.0)
 REQUEST_TIMEOUT_SECONDS = 60.0
 # Retry-After 상한(초).
@@ -52,7 +51,7 @@ class HttpResponse:
 
 
 # 요청 본문을 전송하고 응답을 반환한다.
-# 시간 초과면 TimeoutError를 발생시킨다.
+# 시간 초과면 TimeoutError를, 요청 전송을 마치기 전 연결 실패면 GmsConnectError를 발생시킨다.
 Transport = Callable[[dict[str, Any]], HttpResponse]
 
 
@@ -70,6 +69,13 @@ Chat = Callable[[Sequence[Mapping[str, str]]], GmsResult]
 
 class GmsUnavailableError(Exception):
     """재시도를 모두 실패했거나 재시도 대상이 아닌 오류 응답을 수신했다."""
+
+
+class GmsConnectError(Exception):
+    """요청 전송을 마치기 전에 GMS에 연결하지 못했다(주소 조회 실패·연결 거부 등).
+
+    GMS가 요청을 모두 수신하지 못했으므로 재시도 대상이다(AI 명세 5장).
+    """
 
 
 class GmsBadOutputError(Exception):
@@ -213,6 +219,8 @@ class GmsClient:
                 response = self._transport(payload)
             except TimeoutError:
                 reason, wait = "timeout", None
+            except GmsConnectError:
+                reason, wait = "connect", None
             else:
                 if 200 <= response.status < 300:
                     ms = elapsed_ms(started, self._timer())
@@ -258,14 +266,14 @@ def urllib_transport(
             # 연결 단계의 시간 초과는 URLError로 감싸져 발생하므로 재시도 대상으로 변환한다
             if isinstance(e.reason, TimeoutError):
                 raise TimeoutError(str(e.reason)) from e
-            raise GmsUnavailableError("GMS에 연결하지 못했다") from e
+            raise GmsConnectError("GMS에 연결하지 못했다") from e
         except TimeoutError:
             # 응답 수신 중 시간 초과도 재시도 대상이므로 그대로 전파한다
             raise
         except (OSError, http.client.HTTPException) as e:
             # 응답 수신 중 연결이 중단된 경우다.
-            # 재시도 대상(타임아웃·429·5xx)이 아니므로,
-            # 연결 실패와 같이 처리해 호출 측이 GmsUnavailableError 하나만 처리하게 한다
+            # GMS가 이미 요청을 처리했을 수 있어 재시도 대상이 아니므로(AI 명세 5장),
+            # 호출 측이 GmsUnavailableError 하나만 처리하게 한다
             raise GmsUnavailableError("GMS 응답을 수신하지 못했다") from e
 
     return send
