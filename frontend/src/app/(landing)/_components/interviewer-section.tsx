@@ -8,17 +8,18 @@ import { FeatureSection } from "./feature-section";
 
 const REACTIONS = ["끄덕끄덕", "갸웃", "미소"] as const;
 
+// 짧은 설명 앞부분은 AI 명세 2장의 면접 유형(악마 면접관 = 임원면접, 개발자 면접관 = 실무면접)을 따른다.
 const PERSONAS = [
   {
     name: "악마 면접관",
-    style: "압박 · 꼬리 질문",
+    style: "임원면접 · 압박 질문",
     level: "난이도 높음",
     avatar: "/landing/interviewer.jpg",
     levelClass: "text-brand-ink",
   },
   {
     name: "개발자 커피챗",
-    style: "편안한 대화형",
+    style: "실무면접 · 편안한 대화",
     level: "난이도 낮음",
     avatar: "/landing/interviewer-coffeechat.jpg",
     levelClass: "text-text-2",
