@@ -1,6 +1,7 @@
 import http.client
 import json
 import logging
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Iterable, Mapping, Sequence
@@ -14,6 +15,7 @@ from app.common.gms import (
     REQUEST_TIMEOUT_SECONDS,
     GmsBadOutputError,
     GmsClient,
+    GmsConnectError,
     GmsDeadlineError,
     GmsResult,
     GmsUnavailableError,
@@ -130,8 +132,9 @@ def test_redirect_status_fails_without_retry() -> None:
     assert sleeps == []
 
 
-def test_retries_after_timeout_then_succeeds() -> None:
-    transport = FakeTransport([TimeoutError(), ok()])
+@pytest.mark.parametrize("failure", [TimeoutError(), GmsConnectError()])
+def test_retries_after_timeout_or_connect_failure_then_succeeds(failure: Exception) -> None:
+    transport = FakeTransport([failure, ok()])
     sleeps: list[float] = []
 
     result = client(transport, sleeps).chat_json(MESSAGES)
@@ -225,6 +228,25 @@ def test_transport_propagates_read_timeout(monkeypatch: pytest.MonkeyPatch) -> N
 
     transport = urllib_transport("http://gms.test", None)
     with pytest.raises(TimeoutError):
+        transport({})
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [ConnectionRefusedError("refused"), socket.gaierror(socket.EAI_AGAIN, "temporary failure")],
+)
+def test_transport_raises_connect_error_before_request_is_sent(
+    monkeypatch: pytest.MonkeyPatch, reason: OSError
+) -> None:
+    """요청 전송 전의 연결 거부·주소 조회 실패는 재시도 대상인 GmsConnectError로 변환한다."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr("urllib.request.urlopen", fail)
+
+    transport = urllib_transport("http://gms.test", None)
+    with pytest.raises(GmsConnectError):
         transport({})
 
 
@@ -358,10 +380,11 @@ def test_call_time_includes_retries_and_keeps_retry_phrase(
     [
         ([status(500)] * 4, "GMS 호출 실패 ms=1500 attempts=4"),
         ([status(400)], "GMS 호출 실패 ms=1500 attempts=1"),
+        ([GmsConnectError()] * 4, "GMS 호출 실패 ms=1500 attempts=4"),
     ],
 )
 def test_failed_call_logs_total_time_and_attempts(
-    caplog: pytest.LogCaptureFixture, outcomes: list[HttpResponse], message: str
+    caplog: pytest.LogCaptureFixture, outcomes: list[HttpResponse | Exception], message: str
 ) -> None:
     gms = timed_client(FakeTransport(outcomes), 0.0, 1.5)
     with (
@@ -401,7 +424,7 @@ def test_missing_or_malformed_usage_is_not_logged(
     assert not [r for r in caplog.records if r.getMessage().startswith("GMS 사용량")]
 
 
-@pytest.mark.parametrize("failure", [status(503), TimeoutError()])
+@pytest.mark.parametrize("failure", [status(503), TimeoutError(), GmsConnectError()])
 def test_empty_retry_delays_call_once_without_retry(failure: HttpResponse | Exception) -> None:
     """면접 중 꼬리질문처럼 기다릴 시간이 짧은 호출은 재시도하지 않고 한 번만 호출한다."""
     transport = FakeTransport([failure, ok()])
