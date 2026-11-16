@@ -7,6 +7,7 @@ import com.ssafy.a301.group.domain.InterviewGroup;
 import com.ssafy.a301.group.repository.InterviewGroupRepository;
 import com.ssafy.a301.interview.domain.Answer;
 import com.ssafy.a301.interview.domain.Criterion;
+import com.ssafy.a301.interview.domain.InterviewMode;
 import com.ssafy.a301.interview.domain.InterviewSession;
 import com.ssafy.a301.interview.domain.Recording;
 import com.ssafy.a301.interview.domain.RecordingSegment;
@@ -153,22 +154,33 @@ public class ResultService {
         } else {
             mergeFrom = session.getEndedAt();
         }
-        return videoStatus(recording == null ? null : recording.getStatus(), mergeFrom, now);
+        // 그룹은 녹화 작업자가 세션별 합치기를 순차 처리한다(API 명세 6.4).
+        Duration mergeWait =
+                session.isGroup()
+                        ? MERGE_WAIT.multipliedBy(
+                                sessions.countByGroupIdAndMode(
+                                        session.getGroupId(), InterviewMode.VIDEO))
+                        : MERGE_WAIT;
+        return videoStatus(
+                recording == null ? null : recording.getStatus(), mergeFrom, now, mergeWait);
     }
 
-    // 합치는 중(행이 없는 녹화 상태 추가 이전 면접 포함)이어도 종료 후 MERGE_WAIT가 지나면 실패로 본다.
+    // 합치기 결과가 없고 대기 상한에 도달하면 실패로 판정한다(녹화 행이 없는 이전 면접 포함).
     // 작업자 장애로 합치기 결과가 오지 않아도 MERGING에 계속 남지 않게 하기 위함이다(API 명세 6.4)
     /**
      * @param mergeFrom 합치기를 시작하는 시각(다시 합쳤으면 그 요청 시각, 아니면 개인 면접은 면접 종료 · 그룹 면접은 그룹 종료). 그룹이 아직 끝나지
      *     않았으면 null이고 합치는 중으로 본다
      */
     static VideoStatus videoStatus(
-            RecordingStatus recording, OffsetDateTime mergeFrom, OffsetDateTime now) {
+            RecordingStatus recording,
+            OffsetDateTime mergeFrom,
+            OffsetDateTime now,
+            Duration mergeWait) {
         if (recording == RecordingStatus.READY) {
             return VideoStatus.READY;
         }
         if (recording == RecordingStatus.FAILED
-                || (mergeFrom != null && !now.isBefore(mergeFrom.plus(MERGE_WAIT)))) {
+                || (mergeFrom != null && !now.isBefore(mergeFrom.plus(mergeWait)))) {
             return VideoStatus.FAILED;
         }
         return VideoStatus.MERGING;
