@@ -1,4 +1,5 @@
-// 기준: Figma 랜딩 면접관 소개 섹션(악마 면접관 · 개발자 커피챗을 3초마다 번갈아 고른다) · 사용자 결정(2026-10-22: 동작 줄이기면 멈춤)
+// 기준: Figma 랜딩 면접관 소개 섹션(면접관을 3초마다 번갈아 선택한다) · 사용자 결정(2026-10-22: 동작 줄이기면 멈춤)
+// · 사용자 결정(2026-11-16: 오리 면접관을 세 번째로 추가)
 import { act, render, screen } from "@testing-library/react";
 import { useReducedMotion } from "motion/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,14 +67,23 @@ const selected = () => screen.getAllByRole("img").map((image) => image.getAttrib
 
 describe("InterviewerSection · 면접관 소개 섹션", () => {
   describe("경계값", () => {
-    it("마지막 면접관 다음에는 처음 면접관으로 돌아간다", () => {
+    it("세 번째로 오리 면접관을 선택한다", () => {
       render(<InterviewerSection />);
       scrollIntoView();
 
       pass(6_000);
 
+      expect(selected()).toContain("오리 면접관");
+    });
+
+    it("마지막 면접관 다음에는 첫 면접관을 다시 선택한다", () => {
+      render(<InterviewerSection />);
+      scrollIntoView();
+
+      pass(9_000);
+
       expect(selected()).toContain("악마 면접관");
-      expect(selected()).not.toContain("개발자 커피챗");
+      expect(selected()).not.toContain("오리 면접관");
     });
   });
 

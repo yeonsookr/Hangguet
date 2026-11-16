@@ -204,6 +204,7 @@ describe("결과 · 다시보기", () => {
       recordingStartedAt: null,
       videoStatus: null,
       videoUrl: null,
+      segments: null,
       items: [
         {
           questionId: 301,
@@ -227,7 +228,7 @@ describe("결과 · 다시보기", () => {
       .withRequest("GET", sessionPath("/replay"), (b) => b.headers(bearer))
       .willRespondWith(200, (b) =>
         b.jsonBody({
-          ...shape(replay, "recordingStartedAt", "videoStatus", "videoUrl", "persona"),
+          ...shape(replay, "recordingStartedAt", "videoStatus", "videoUrl", "persona", "segments"),
           items: eachLike(shape(replay.items[0], "grade", "timeline")),
         }),
       )
@@ -251,6 +252,8 @@ describe("결과 · 다시보기", () => {
       recordingStartedAt: "2026-10-15T12:00:03.120+09:00",
       videoStatus: "READY",
       videoUrl: "https://…s3…/recordings/55.mp4?X-Amz-Signature=…",
+      // 개인 면접은 본인 답변 구간이 없어 null이고, 화면은 질문 시각으로 위치를 구한다(웹 Swagger 6.4)
+      segments: null,
     } satisfies Omit<ReplayResponse, "items" | "mode">;
     const item = {
       questionId: 304,
@@ -268,7 +271,7 @@ describe("결과 · 다시보기", () => {
       .withRequest("GET", sessionPath("/replay"), (b) => b.headers(bearer))
       .willRespondWith(200, (b) =>
         b.jsonBody({
-          ...shape(replay, "videoStatus", "persona"),
+          ...shape(replay, "videoStatus", "persona", "segments"),
           items: eachLike({
             ...shape(item, "grade"),
             timeline: {

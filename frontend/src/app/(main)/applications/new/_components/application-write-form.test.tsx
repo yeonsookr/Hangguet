@@ -375,7 +375,12 @@ describe("ApplicationWriteForm · 지원서 쓰기", () => {
       it.each([
         { from: "practice", href: "/practice" },
         { from: "applications", href: "/applications" },
-      ] as const)("[← 뒤로]는 들어온 곳('$from')으로 간다", ({ from, href }) => {
+        {
+          from: { applicationId: 12, persona: "DEVIL", mode: "VIDEO" },
+          href: "/groups/new?applicationId=12&persona=DEVIL&mode=VIDEO",
+        },
+        { from: { inviteCode: "K7Q2ZP" }, href: "/groups/invite/K7Q2ZP" },
+      ] as const)("[← 뒤로]는 들어온 곳('$href')으로 이동한다", ({ from, href }) => {
         render(<ApplicationWriteForm from={from} />);
 
         expect(screen.getByRole("link", { name: "뒤로" }).getAttribute("href")).toBe(href);
