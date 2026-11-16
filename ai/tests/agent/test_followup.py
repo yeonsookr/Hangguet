@@ -38,30 +38,21 @@ class FakeChat:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, "followup-v2") == "followup-v2"
+    assert REGISTRY.require(VersionKind.PROMPT, "followup-v3") == "followup-v3"
 
 
-def test_generated_questions_carry_prompt_and_response_model_versions() -> None:
+def test_generated_question_carries_prompt_and_response_model_versions() -> None:
     chat = FakeChat(
-        {
-            "questions": [
-                {"content": "어떤 지표로 원인을 찾았나요?", "criteria": "지표 근거"},
-                {"content": "다른 방법은 검토했나요?", "criteria": "대안 비교"},
-            ]
-        }
+        {"questions": [{"content": "어떤 지표로 원인을 찾았나요?", "criteria": "지표 근거"}]}
     )
 
-    questions = asyncio.run(GmsFollowups(chat).generate(Persona.DEVIL, BASE, "답변 글", 2))
+    question = asyncio.run(GmsFollowups(chat).generate(Persona.DEVIL, BASE, "답변 글"))
 
-    assert questions == (
-        AssignedQuestion(
-            "어떤 지표로 원인을 찾았나요?", "지표 근거", "followup-v2", "gpt-5.6-terra-2026-01-01"
-        ),
-        AssignedQuestion(
-            "다른 방법은 검토했나요?", "대안 비교", "followup-v2", "gpt-5.6-terra-2026-01-01"
-        ),
+    assert question == AssignedQuestion(
+        "어떤 지표로 원인을 찾았나요?", "지표 근거", "followup-v3", "gpt-5.6-terra-2026-01-01"
     )
     [messages] = chat.messages
+    assert "questions: 정확히 1개" in messages[0]["content"]
     assert BASE.content in messages[1]["content"]
     assert BASE.criteria in messages[1]["content"]
     assert "답변 글" in messages[1]["content"]
@@ -74,12 +65,34 @@ def test_previous_question_company_item_is_sent() -> None:
     base = AssignedQuestion(BASE.content, BASE.criteria, company_item=item)
     chat = FakeChat({"questions": [{"content": "질문", "criteria": "기준"}]})
 
-    asyncio.run(GmsFollowups(chat).generate(Persona.DUCK, base, "답변", 1))
+    asyncio.run(GmsFollowups(chat).generate(Persona.DUCK, base, "답변"))
 
     [messages] = chat.messages
     assert messages[1]["content"].endswith(
         "[직전 질문과 연결한 회사 정보]\n시장: 간편결제 점유율 1위"
     )
+
+
+# 기준: AI 명세 2.2 입력(5번은 4번으로 출제한 생성 질문 글도 입력)
+def test_previous_followup_is_sent() -> None:
+    chat = FakeChat({"questions": [{"content": "질문", "criteria": "기준"}]})
+    previous = AssignedQuestion("앞 꼬리질문", "앞 기준", "followup-v3", "gpt")
+
+    asyncio.run(GmsFollowups(chat).generate(Persona.DUCK, BASE, "답변", previous))
+
+    [messages] = chat.messages
+    assert messages[1]["content"].endswith("[이미 출제한 꼬리질문]\n앞 꼬리질문")
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_late_generation_uses_call_that_waits_past_limit(late: bool) -> None:
+    """4·5번처럼 대기 상한을 넘긴 응답도 사용하는 생성만 늦은 응답까지 기다리는 호출을 사용한다."""
+    chat = FakeChat({"questions": [{"content": "질문", "criteria": "기준"}]})
+    late_chat = FakeChat({"questions": [{"content": "질문", "criteria": "기준"}]})
+
+    asyncio.run(GmsFollowups(chat, late_chat).generate(Persona.DUCK, BASE, "답변", late=late))
+
+    assert (len(chat.messages), len(late_chat.messages)) == ((0, 1) if late else (1, 0))
 
 
 @pytest.mark.parametrize(
@@ -91,7 +104,7 @@ def test_previous_question_company_item_is_sent() -> None:
     ],
 )
 def test_failures_become_followup_error(outcome: dict[str, Any] | Exception) -> None:
-    generating = GmsFollowups(FakeChat(outcome)).generate(Persona.DUCK, BASE, "답변", 1)
+    generating = GmsFollowups(FakeChat(outcome)).generate(Persona.DUCK, BASE, "답변")
     with pytest.raises(FollowupError):
         asyncio.run(generating)
 
@@ -99,7 +112,7 @@ def test_failures_become_followup_error(outcome: dict[str, Any] | Exception) -> 
 def test_answer_text_is_not_logged(caplog: pytest.LogCaptureFixture) -> None:
     chat = FakeChat({"questions": [{"content": "질문", "criteria": "기준"}]})
     with caplog.at_level(logging.INFO, logger="app.agent.followup"):
-        asyncio.run(GmsFollowups(chat).generate(Persona.DUCK, BASE, "비밀 답변", 1))
+        asyncio.run(GmsFollowups(chat).generate(Persona.DUCK, BASE, "비밀 답변"))
 
     assert all("비밀 답변" not in record.getMessage() for record in caplog.records)
 
@@ -137,8 +150,14 @@ def test_generator_is_created_with_gms_settings() -> None:
     assert isinstance(followup_generator(load_settings(env)), GmsFollowups)
 
 
-def test_generator_calls_gms_once_within_waiting_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """기다리기를 그만둔 뒤 스레드가 GMS를 다시 호출하거나 오래 기다리지 않게 한다."""
+def test_generator_calls_gms_once_with_waiting_time_per_use(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """재시도하지 않고, 대기 상한까지만 기다리는 호출과 늦은 응답까지 기다리는 호출을 만든다.
+
+    2번은 기다리기를 그만둔 뒤 스레드가 GMS 응답을 오래 기다리지 않게 하고,
+    4·5번은 대기 상한을 넘겨 생성된 질문을 사용하기 위함이다(AI 명세 2.2).
+    """
     created: list[dict[str, Any]] = []
     original = GmsClient.from_settings
 
@@ -151,7 +170,7 @@ def test_generator_calls_gms_once_within_waiting_time(monkeypatch: pytest.Monkey
 
     followup_generator(load_settings(env))
 
-    assert created == [{"timeout": FOLLOWUP_TIMEOUT, "retry_delays": ()}]
+    assert created == [{"timeout": FOLLOWUP_TIMEOUT, "retry_delays": ()}, {"retry_delays": ()}]
 
 
 # 기준: AI 명세 6.7 그룹 면접 꼬리질문(판단과 생성을 한 번에, 별도 프롬프트 버전)

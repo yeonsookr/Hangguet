@@ -12,6 +12,7 @@ from app.interview.realtime.followup import (
     FOLLOWUP_PROMPT_VERSION,
     FOLLOWUP_SEQS,
     FOLLOWUP_TIMEOUT,
+    PREVIOUS_BLOCK,
     Followup,
     FollowupOutputError,
     followup_messages,
@@ -21,10 +22,10 @@ from app.interview.talent import joined_names
 
 
 def test_order_and_limits_follow_spec() -> None:
-    # 1번 답변 뒤 2번, 3번 답변 뒤 4·5번을 한 번에 생성한다
+    # 1번 답변 뒤 2번, 3번 답변 뒤 4·5번을 준비한다
     assert dict(FOLLOWUP_SEQS) == {1: (2,), 3: (4, 5)}
-    assert math.isclose(FOLLOWUP_TIMEOUT, 4.0)
-    assert FOLLOWUP_PROMPT_VERSION == "followup-v2"
+    assert math.isclose(FOLLOWUP_TIMEOUT, 5.0)
+    assert FOLLOWUP_PROMPT_VERSION == "followup-v3"
 
 
 def test_messages_carry_previous_question_criteria_and_answer() -> None:
@@ -108,6 +109,23 @@ def test_only_two_questions_are_asked_for_different_aspects() -> None:
     assert "questions: 정확히 2개" in two
     assert "서로 다른 측면" not in one
     assert "서로 다른 측면" in two
+
+
+# 기준: AI 명세 2.2 입력(5번은 4번으로 출제한 생성 질문 글도 입력)·출제 순서 표(다른 측면)
+def test_previous_followup_is_sent_with_instruction_to_ask_another_aspect() -> None:
+    system, user = followup_messages(
+        Persona.DEVIL, "질문 글", "채점 기준", "답변 글", 1, previous="앞 꼬리질문"
+    )
+
+    assert user["content"].endswith(f"\n\n{PREVIOUS_BLOCK}\n앞 꼬리질문")
+    assert f"{PREVIOUS_BLOCK}와 다른 측면" in system["content"]
+
+
+def test_previous_block_and_instruction_are_omitted_without_previous_followup() -> None:
+    system, user = followup_messages(Persona.DEVIL, "질문 글", "채점 기준", "답변 글", 1)
+
+    assert PREVIOUS_BLOCK not in user["content"]
+    assert PREVIOUS_BLOCK not in system["content"]
 
 
 def test_parses_requested_number_of_questions_with_trimmed_text() -> None:
