@@ -24,6 +24,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -172,10 +173,28 @@ public class LiveKitInterviewRoom implements InterviewRoom {
 
     @Override
     public void ensureTrackRecording(long sessionId, OffsetDateTime startedAt) {
+        ensureTrackRecording(
+                roomName(sessionId), Recording.rawPrefix(sessionId, startedAt), RECORDED_TRACKS);
+    }
+
+    @Override
+    public void ensureGroupTrackRecording(
+            long groupId, List<Long> sessionIds, OffsetDateTime startedAt) {
+        List<RecordedTrack> tracks = new ArrayList<>();
+        for (long sessionId : sessionIds) {
+            String identity = InterviewRoom.groupCandidate(sessionId);
+            tracks.add(new RecordedTrack(identity, TrackType.VIDEO));
+            tracks.add(new RecordedTrack(identity, TrackType.AUDIO));
+        }
+        tracks.add(new RecordedTrack(INTERVIEWER, TrackType.AUDIO));
+        ensureTrackRecording(
+                groupRoomName(groupId), Recording.groupRawPrefix(groupId, startedAt), tracks);
+    }
+
+    private void ensureTrackRecording(String room, String rawPrefix, List<RecordedTrack> tracks) {
         if (!isConfigured()) {
             return;
         }
-        String room = roomName(sessionId);
         try {
             List<ParticipantInfo> participants = participants(room);
             Set<String> recording =
@@ -184,7 +203,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                             .filter(EgressInfo::hasTrack)
                             .map(egress -> egress.getTrack().getTrackId())
                             .collect(Collectors.toSet());
-            for (RecordedTrack expected : RECORDED_TRACKS) {
+            for (RecordedTrack expected : tracks) {
                 List<TrackInfo> published = expected.published(participants);
                 if (published.isEmpty()) {
                     LOG.warn("녹화할 트랙이 면접방에 없다: room={} track={}", room, expected);
@@ -194,7 +213,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                         .forEach(
                                 track ->
                                         restartTrackEgress(
-                                                sessionId, startedAt, expected, track.getSid()));
+                                                room, rawPrefix, expected, track.getSid()));
             }
         } catch (IOException | RuntimeException ex) {
             LOG.warn("트랙 녹화 상태를 확인하지 못했다: room={}", room, ex);
@@ -204,8 +223,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     // 녹화가 시작되지 않은 트랙만 녹화를 다시 요청한다. 실패하면 녹화 없이 면접을 진행한다.
     // 파일 이름은 자동 녹화와 같은 규칙({참가자}-{종류}-{트랙 id})에 -retry를 붙인다. 자동 녹화가 늦게 시작해도 같은 파일을 덮어쓰지 않는다
     private void restartTrackEgress(
-            long sessionId, OffsetDateTime startedAt, RecordedTrack expected, String trackId) {
-        String room = roomName(sessionId);
+            String room, String rawPrefix, RecordedTrack expected, String trackId) {
         LOG.warn(
                 "녹화가 시작되지 않은 트랙의 녹화를 다시 요청한다: room={} track={} trackId={}",
                 room,
@@ -213,11 +231,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                 trackId);
         DirectFileOutput.Builder output =
                 DirectFileOutput.newBuilder()
-                        .setFilepath(
-                                Recording.rawPrefix(sessionId, startedAt)
-                                        + expected.filePrefix()
-                                        + trackId
-                                        + "-retry")
+                        .setFilepath(rawPrefix + expected.filePrefix() + trackId + "-retry")
                         .setDisableManifest(true);
         if (egressS3 != null) {
             output.setS3(egressS3);
