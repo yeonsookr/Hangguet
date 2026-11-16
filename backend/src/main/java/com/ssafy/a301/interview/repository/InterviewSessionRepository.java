@@ -1,5 +1,6 @@
 package com.ssafy.a301.interview.repository;
 
+import com.ssafy.a301.interview.domain.InterviewMode;
 import com.ssafy.a301.interview.domain.InterviewSession;
 import com.ssafy.a301.interview.domain.SessionStatus;
 import jakarta.persistence.LockModeType;
@@ -21,6 +22,8 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
     Optional<InterviewSession> findByIdAndUserId(Long id, Long userId);
 
     long countByStatus(SessionStatus status);
+
+    long countByGroupIdAndMode(long groupId, InterviewMode mode);
 
     /** 회원에게 since 뒤에 시작한 그 상태의 면접이 있는지(2.7 탈퇴 확인) */
     boolean existsByUserIdAndStatusAndStartedAtAfter(

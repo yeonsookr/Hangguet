@@ -22,6 +22,7 @@ import com.ssafy.a301.interview.repository.InterviewSessionRepository;
 import com.ssafy.a301.interview.service.AiJobService;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import com.ssafy.a301.interview.service.InvalidAiResultException;
+import com.ssafy.a301.interview.service.TrackRecordingCheck.FirstGroupQuestionStarted;
 import com.ssafy.a301.interview.service.VoiceAnswerChecks;
 import java.time.OffsetDateTime;
 import java.util.List;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.core.JacksonException;
@@ -62,6 +64,7 @@ public class GroupResultService {
     private final TransactionTemplate transactions;
     private final GroupMetrics metrics;
     private final GroupEndService groupEnds;
+    private final ApplicationEventPublisher events;
 
     public GroupResultService(
             InterviewGroupRepository groups,
@@ -74,7 +77,8 @@ public class GroupResultService {
             GroupRoomUpdates roomUpdates,
             TransactionTemplate transactions,
             GroupMetrics metrics,
-            GroupEndService groupEnds) {
+            GroupEndService groupEnds,
+            ApplicationEventPublisher events) {
         this.groups = groups;
         this.participants = participants;
         this.sessions = sessions;
@@ -86,6 +90,7 @@ public class GroupResultService {
         this.transactions = transactions;
         this.metrics = metrics;
         this.groupEnds = groupEnds;
+        this.events = events;
     }
 
     /**
@@ -169,6 +174,10 @@ public class GroupResultService {
             }
             Optional<InterviewQuestion> asked = question(turn);
             if (asked.isEmpty()) {
+                boolean firstVideoQuestion =
+                        group.getMode() == InterviewMode.VIDEO
+                                && turn.seq() == 1
+                                && !participants.hasAskedQuestion(group.getId());
                 questions.save(
                         InterviewQuestion.groupTurn(
                                 turn.session(),
@@ -180,6 +189,15 @@ public class GroupResultService {
                                         message.promptVersion(),
                                         message.modelVersion()),
                                 startedAt));
+                if (firstVideoQuestion) {
+                    events.publishEvent(
+                            new FirstGroupQuestionStarted(
+                                    group.getId(),
+                                    turn.active().stream()
+                                            .map(p -> p.getSession().getId())
+                                            .toList(),
+                                    group.getStartedAt()));
+                }
             } else if (isAbandoned(asked.get())) {
                 // 답변 중 나갔다 돌아온 사람에게 같은 질문을 다시 묻는다(6.9). 질문 글은 처음 낸 것을 그대로 둔다
                 asked.get().reask(startedAt);

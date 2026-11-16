@@ -59,6 +59,7 @@ import com.ssafy.a301.interview.service.AiResultService;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import com.ssafy.a301.interview.service.InterviewCapacity;
 import com.ssafy.a301.interview.service.InvalidAiResultException;
+import com.ssafy.a301.interview.service.TrackRecordingCheck.FirstGroupQuestionStarted;
 import com.ssafy.a301.result.dto.ResultDtos.ReplayResponse;
 import com.ssafy.a301.result.dto.ResultDtos.ReplaySegment;
 import com.ssafy.a301.result.dto.ResultDtos.VideoStatus;
@@ -95,6 +96,8 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.event.ApplicationEvents;
+import org.springframework.test.context.event.RecordApplicationEvents;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -109,6 +112,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
+@RecordApplicationEvents
 @Import(InMemorySessionRuntimeStore.Config.class)
 class InterviewGroupIntegrationTest {
     private static final String PASSWORD = "abcd1234";
@@ -1932,6 +1936,43 @@ class InterviewGroupIntegrationTest {
         assertThat(groupStatus(group.groupId())).isEqualTo("START_FAILED");
     }
 
+    @Test
+    void firstVideoQuestionPublishesOneRecordingCheck(ApplicationEvents events) throws Exception {
+        ReadyGroup group = readyGroup(2);
+        mvc.perform(startRequest(group.host(), group.groupId())).andExpect(status().isOk());
+        List<Long> order = sessionIdsByTurnOrder(group.groupId());
+        long first = order.getFirst();
+        String initial = questionStarted(first, 1, turnVersion(group.groupId()));
+        assertThat(handle(initial)).isEqualTo(Outcome.SAVED);
+        assertThat(handle(initial)).isEqualTo(Outcome.DISCARDED);
+        handle(questionSpoken(first, 1, turnVersion(group.groupId())));
+        handle(answerCompleted(first, 1, turnVersion(group.groupId())));
+        handle(followupDecided(first, 1, turnVersion(group.groupId()), false));
+        assertThat(handle(questionStarted(order.getLast(), 1, turnVersion(group.groupId()))))
+                .isEqualTo(Outcome.SAVED);
+
+        OffsetDateTime groupStart = groups.findById(group.groupId()).orElseThrow().getStartedAt();
+        assertThat(events.stream(FirstGroupQuestionStarted.class))
+                .singleElement()
+                .satisfies(
+                        event -> {
+                            assertThat(event.groupId()).isEqualTo(group.groupId());
+                            assertThat(event.sessionIds())
+                                    .containsExactlyInAnyOrderElementsOf(order);
+                            assertThat(event.startedAt()).isEqualTo(groupStart);
+                        });
+    }
+
+    @Test
+    void firstChatQuestionDoesNotPublishRecordingCheck(ApplicationEvents events) throws Exception {
+        ReadyGroup group = readyGroup(2, "CHAT");
+        mvc.perform(startRequest(group.host(), group.groupId())).andExpect(status().isOk());
+        long first = sessionIdsByTurnOrder(group.groupId()).getFirst();
+        assertThat(handle(questionStarted(first, 1, turnVersion(group.groupId()))))
+                .isEqualTo(Outcome.SAVED);
+        assertThat(events.stream(FirstGroupQuestionStarted.class)).isEmpty();
+    }
+
     private OffsetDateTime askedAt(long questionId) {
         return jdbc.queryForObject(
                 "SELECT created_at FROM interview_questions WHERE id = ?",
@@ -2011,10 +2052,34 @@ class InterviewGroupIntegrationTest {
         assertThat(segment.path("start").asString())
                 .matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\+09:00");
 
-        // 합치기가 실패하면 6.5로 다시 합친다. 새 작업도 같은 원본 위치 · 참가자 · 구간으로 나간다
-        jdbc.update("UPDATE recordings SET status = 'FAILED' WHERE session_id = ?", a);
-        mvc.perform(as(owner.get(a), post("/api/v1/interview-sessions/" + a + "/recording/retry")))
+        // 그룹 화상 세션 2개의 대기 상한은 그룹 종료 후 30분이다(API 명세 6.4).
+        OffsetDateTime now = OffsetDateTime.now();
+        String replayPath = "/api/v1/interview-sessions/" + a + "/replay";
+        String retryPath = "/api/v1/interview-sessions/" + a + "/recording/retry";
+        jdbc.update(
+                "UPDATE interview_groups SET ended_at = ? WHERE id = ?",
+                now.minusMinutes(29),
+                group.groupId());
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
+        mvc.perform(as(owner.get(a), post(retryPath)))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RECORDING_NOT_FAILED"));
+        jdbc.update(
+                "UPDATE interview_groups SET ended_at = ? WHERE id = ?",
+                now.minusMinutes(31),
+                group.groupId());
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("FAILED"));
+
+        // 대기 상한을 넘기면 다시 합치고, 새 작업은 같은 원본 위치 · 참가자 · 구간을 사용한다.
+        mvc.perform(as(owner.get(a), post(retryPath)))
                 .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.videoStatus").value("MERGING"));
         long retryJobs =
                 jdbc.queryForObject(
@@ -2041,6 +2106,14 @@ class InterviewGroupIntegrationTest {
                 }) {
             assertThat(retried.path(field)).isEqualTo(message.path(field));
         }
+        // 재합치기도 요청 시각부터 그룹의 대기 상한을 적용한다(API 명세 6.5).
+        jdbc.update(
+                "UPDATE recordings SET merge_requested_at = ? WHERE session_id = ?",
+                now.minusMinutes(29),
+                a);
+        mvc.perform(as(owner.get(a), get(replayPath)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.videoStatus").value("MERGING"));
     }
 
     private String rejected(long groupId, OffsetDateTime occurredAt) {

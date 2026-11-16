@@ -375,6 +375,33 @@ class LiveKitInterviewRoomTest {
     }
 
     @Test
+    void groupRecordingRestartsMissingTrackInGroupPrefix() throws Exception {
+        bodies.put(
+                LIST_PARTICIPANTS,
+                participants(
+                        participant("candidate-55", track("TR_CV", TrackType.VIDEO)),
+                        participant("candidate-56", track("TR_CA", TrackType.AUDIO)),
+                        participant("candidate-99", track("TR_OTHER", TrackType.AUDIO)),
+                        participant("interviewer", track("TR_IA", TrackType.AUDIO))));
+        bodies.put(
+                LIST_EGRESS,
+                egresses(
+                        egress("TR_CV", EgressStatus.EGRESS_ACTIVE),
+                        egress("TR_IA", EgressStatus.EGRESS_STARTING)));
+
+        room(apiUrl).ensureGroupTrackRecording(7L, List.of(55L, 56L), STARTED_AT);
+
+        ListEgressRequest list = ListEgressRequest.parseFrom(requests.get(LIST_EGRESS));
+        assertThat(list.getRoomName()).isEqualTo("group-7");
+        assertThat(calls).containsExactly(LIST_PARTICIPANTS, LIST_EGRESS, START_TRACK_EGRESS);
+        TrackEgressRequest restart = TrackEgressRequest.parseFrom(requests.get(START_TRACK_EGRESS));
+        assertThat(restart.getRoomName()).isEqualTo("group-7");
+        assertThat(restart.getTrackId()).isEqualTo("TR_CA");
+        assertThat(restart.getFile().getFilepath())
+                .isEqualTo("recordings/raw/group-7/1794272400123/candidate-56-audio-TR_CA-retry");
+    }
+
+    @Test
     void ensureTrackRecordingLeavesRecordingAndUnpublishedTracks() {
         // 지원자 음성 · 면접관은 트랙이 없어 녹화할 수 없다(경고 로그만 남긴다)
         bodies.put(

@@ -1,5 +1,8 @@
 """채점자 라벨(labels/rater-*.json)을 합쳐 합의 라벨(labels/consensus.json)을 만든다(효용지표 5.2).
 
+- 답변마다 그 답변을 채점한 사람들만으로 정한다.
+  바깥 채점자는 시트를 나눠 맡기 때문이다.
+  2명 미만이 채점한 답변이 있으면 실패한다.
 - 항목마다 과반이 같은 단계를 주면 그 단계로 정한다.
 - 과반이 없으면(2명이 다르거나 3명이 모두 다르면) 토론 대상이다.
   labels/disputes.csv에 각 채점자의 단계를 적고 `합의`·`이유` 칸을 비워 둔다.
@@ -41,16 +44,28 @@ def main() -> None:
     consensus: dict[str, dict[str, int]] = {}
     disputes: list[list[str]] = []
     unresolved = 0
-    for item_id in sorted(next(iter(raters.values()))):
+    blind_map: dict[str, str] = json.loads(
+        (LABELS_DIR / "blind_map.json").read_text(encoding="utf-8")
+    )
+    counts = {
+        item_id: sum(item_id in labels for labels in raters.values())
+        for item_id in blind_map.values()
+    }
+    short = [f"{b}({counts[item_id]}명)" for b, item_id in blind_map.items() if counts[item_id] < 2]
+    if short:
+        sys.exit("2명 이상 채점하지 않은 답변이 있다: " + ", ".join(short))
+    for item_id in sorted(counts):
+        rated = {name: labels[item_id] for name, labels in raters.items() if item_id in labels}
         consensus[item_id] = {}
         for criterion in CRITERIA:
-            levels = [labels[item_id][criterion] for labels in raters.values()]
+            levels = [labels[criterion] for labels in rated.values()]
             level, count = Counter(levels).most_common(1)[0]
             if count * 2 > len(levels):
                 consensus[item_id][criterion] = level
                 continue
             agreed, reason = previous.get((item_id, criterion), ("", ""))
-            disputes.append([item_id, criterion, *map(str, levels), agreed, reason])
+            by_rater = [str(rated[n][criterion]) if n in rated else "" for n in raters]
+            disputes.append([item_id, criterion, *by_rater, agreed, reason])
             if agreed in LEVELS:
                 consensus[item_id][criterion] = int(agreed)
             else:

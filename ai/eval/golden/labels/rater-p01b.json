@@ -1,0 +1,44 @@
+{
+  "g02": {
+    "JOB_FIT": 3,
+    "COVER_LETTER": 3,
+    "LOGIC": 3,
+    "DELIVERY": 2
+  },
+  "g15": {
+    "JOB_FIT": 3,
+    "COVER_LETTER": 2,
+    "LOGIC": 2,
+    "DELIVERY": 2
+  },
+  "g20": {
+    "JOB_FIT": 3,
+    "COVER_LETTER": 3,
+    "LOGIC": 3,
+    "DELIVERY": 3
+  },
+  "g23": {
+    "JOB_FIT": 1,
+    "COVER_LETTER": 2,
+    "LOGIC": 2,
+    "DELIVERY": 2
+  },
+  "g26": {
+    "JOB_FIT": 3,
+    "COVER_LETTER": 2,
+    "LOGIC": 3,
+    "DELIVERY": 3
+  },
+  "g37": {
+    "JOB_FIT": 2,
+    "COVER_LETTER": 3,
+    "LOGIC": 2,
+    "DELIVERY": 2
+  },
+  "g41": {
+    "JOB_FIT": 2,
+    "COVER_LETTER": 3,
+    "LOGIC": 2,
+    "DELIVERY": 2
+  }
+}

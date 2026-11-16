@@ -75,6 +75,7 @@ REGISTRY = VersionRegistry(
             "evaluate-feedback-v6",
             "evaluate-feedback-v7",
             "evaluate-feedback-v8",
+            "evaluate-feedback-v9",
             "evaluate-cover-letter-v1",
             "reaction-v1",
             "impression-v1",

@@ -6,10 +6,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.ssafy.a301.interview.room.InterviewRoom;
+import com.ssafy.a301.interview.service.TrackRecordingCheck.FirstGroupQuestionStarted;
 import com.ssafy.a301.interview.service.TrackRecordingCheck.FirstQuestionStarted;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.scheduling.TaskScheduler;
@@ -37,5 +39,21 @@ class TrackRecordingCheckTest {
 
         task.getValue().run();
         verify(rooms).ensureTrackRecording(55L, STARTED_AT);
+    }
+
+    @Test
+    void checksGroupRoomAfterDelay() {
+        List<Long> sessions = List.of(55L, 56L);
+        Instant before = Instant.now();
+        check.onFirstGroupQuestionStarted(new FirstGroupQuestionStarted(7L, sessions, STARTED_AT));
+
+        ArgumentCaptor<Runnable> task = ArgumentCaptor.forClass(Runnable.class);
+        ArgumentCaptor<Instant> at = ArgumentCaptor.forClass(Instant.class);
+        verify(scheduler).schedule(task.capture(), at.capture());
+        assertThat(at.getValue()).isAfterOrEqualTo(before.plus(DELAY));
+        verifyNoInteractions(rooms);
+
+        task.getValue().run();
+        verify(rooms).ensureGroupTrackRecording(7L, sessions, STARTED_AT);
     }
 }
