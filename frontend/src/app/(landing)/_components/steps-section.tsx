@@ -14,7 +14,7 @@ import { Reveal } from "./motion-utils";
 
 const STEPS = [
   { title: "지원서 입력", desc: "회사 · 직무 · 자소서", icon: "/landing/icon-file-text.svg" },
-  { title: "면접관 선택", desc: "악마 면접관 · 개발자 커피챗", icon: "/landing/icon-users.svg" },
+  { title: "면접관 선택", desc: "악마 · 커피챗 · 오리 면접관", icon: "/landing/icon-users.svg" },
   { title: "3D 면접", desc: "음성으로 묻고 답하기", icon: "/landing/icon-mic.svg" },
   { title: "피드백 · 성장 리뷰", desc: "오늘 나아진 점 확인", icon: "/landing/icon-sparkles.svg" },
 ] as const;

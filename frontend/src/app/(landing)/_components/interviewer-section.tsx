@@ -8,7 +8,7 @@ import { FeatureSection } from "./feature-section";
 
 const REACTIONS = ["끄덕끄덕", "갸웃", "미소"] as const;
 
-// 짧은 설명 앞부분은 AI 명세 2장의 면접 유형(악마 면접관 = 임원면접, 개발자 면접관 = 실무면접)을 따른다.
+// 짧은 설명 앞부분은 AI 명세 2장의 면접 유형(악마 면접관 = 임원면접, 개발자 면접관 = 실무면접, 오리 면접관 = 자신감 연습 면접)을 따른다.
 const PERSONAS = [
   {
     name: "악마 면접관",
@@ -22,6 +22,15 @@ const PERSONAS = [
     style: "실무면접 · 편안한 대화",
     level: "난이도 낮음",
     avatar: "/landing/interviewer-coffeechat.jpg",
+    levelClass: "text-text-2",
+  },
+  // Figma 랜딩에는 오리 면접관이 없어 사용자 결정(2026-11-16)을 따른다.
+  // 이름 · 난이도와 그림은 면접관 선택(S04)과 같고, 짧은 설명은 S04 설명의 면접 유형을 축약했다.
+  {
+    name: "오리 면접관",
+    style: "자신감 연습 · 칭찬 위주",
+    level: "난이도 낮음",
+    avatar: "/practice/avatar-duck.webp",
     levelClass: "text-text-2",
   },
 ] as const;
@@ -48,7 +57,7 @@ function InterviewerCard() {
   return (
     <div
       ref={ref}
-      className="relative flex w-full max-w-[520px] flex-col gap-3 rounded-[32px] bg-bg-sub p-4 sm:p-6 lg:h-[540px]"
+      className="relative flex w-full max-w-[520px] flex-col gap-3 rounded-[32px] bg-bg-sub p-4 sm:p-6 lg:h-[620px]"
     >
       <div className="relative h-[220px] shrink-0 overflow-hidden rounded-[20px] sm:h-[300px]">
         <motion.div
