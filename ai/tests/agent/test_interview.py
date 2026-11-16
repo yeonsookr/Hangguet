@@ -226,26 +226,39 @@ class FakeFollowups:
     """
 
     def __init__(self) -> None:
-        # (면접관, 직전 질문 글, 직전 채점 기준, 답변 글, 생성할 질문 수)
-        self.calls: list[tuple[Persona, str, str, str, int]] = []
+        # (면접관, 직전 질문 글, 직전 채점 기준, 답변 글, 이미 출제한 꼬리질문 글, 늦은 응답 대기)
+        self.calls: list[tuple[Persona, str, str, str, str | None, bool]] = []
+        # 모든 생성이 결과를 반환하기 전에 기다릴 이벤트
         self.hold: asyncio.Event | None = None
+        # 호출 순서(0부터)마다 결과를 반환하기 전에 기다릴 이벤트. hold보다 우선한다
+        self.holds: dict[int, asyncio.Event] = {}
         # 호출 순서마다 발생시킬 오류. 없으면 생성에 성공한다
         self.errors: list[Exception | None] = []
+        # 직전 질문별로 생성한 질문 수. 생성한 질문 글을 「꼬리 {직전 질문}-{번째}」로 만든다
+        self.made: dict[str, int] = {}
 
     async def generate(
-        self, persona: Persona, question: AssignedQuestion, answer: str, count: int
-    ) -> tuple[AssignedQuestion, ...]:
-        self.calls.append((persona, question.content, question.criteria, answer, count))
+        self,
+        persona: Persona,
+        question: AssignedQuestion,
+        answer: str,
+        previous: AssignedQuestion | None = None,
+        *,
+        late: bool = False,
+    ) -> AssignedQuestion:
+        index = len(self.calls)
+        before = previous.content if previous is not None else None
+        self.calls.append((persona, question.content, question.criteria, answer, before, late))
         error = self.errors.pop(0) if self.errors else None
-        if self.hold is not None:
-            await self.hold.wait()
+        hold = self.holds.get(index, self.hold)
+        if hold is not None:
+            await hold.wait()
         if error is not None:
             raise error
-        return tuple(
-            AssignedQuestion(
-                f"꼬리 {question.content}-{index}", f"꼬리 기준 {index}", "followup-v1", "gpt-test"
-            )
-            for index in range(1, count + 1)
+        number = self.made.get(question.content, 0) + 1
+        self.made[question.content] = number
+        return AssignedQuestion(
+            f"꼬리 {question.content}-{number}", f"꼬리 기준 {number}", "followup-v3", "gpt-test"
         )
 
 
@@ -1090,14 +1103,17 @@ def test_notice_is_not_played_outside_answer() -> None:
     assert run_async(scenario).asker.said == []
 
 
-# 기준: AI 명세 2.2 출제 순서(1 기본 → 2 꼬리 → 3 기본 → 4·5 꼬리, 4·5는 한 번에 생성)
+# 기준: AI 명세 2.2 출제 순서(1 기본 → 2 꼬리 → 3 기본 → 4·5 꼬리)와
+# 5번 준비 표(4번이 대기 상한 안에 생성되면 4번 생성 질문을 함께 전달해 생성)
 def test_followups_replace_second_fourth_and_fifth_questions() -> None:
     followups = FakeFollowups()
     h = run_async(auto_submit_every_question(), persona="DUCK", followups=followups)
 
+    # 2번은 대기 상한을 넘긴 응답을 사용할 곳이 없으므로 늦은 응답까지 기다리지 않는다
     assert followups.calls == [
-        (Persona.DUCK, "질문 1", "기준", "답변", 1),
-        (Persona.DUCK, "질문 3", "기준", "답변", 2),
+        (Persona.DUCK, "질문 1", "기준", "답변", None, False),
+        (Persona.DUCK, "질문 3", "기준", "답변", None, True),
+        (Persona.DUCK, "질문 3", "기준", "답변", "꼬리 질문 3-1", True),
     ]
     assert [q.content for q in h.asker.questions] == [
         "질문 1",
@@ -1116,10 +1132,10 @@ def test_followups_replace_second_fourth_and_fifth_questions() -> None:
     # 생성한 질문은 생성 버전을, 미리 만든 질문은 null을 question.started에 담는다(AI 명세 6.2)
     assert [(q.prompt_version, q.model_version) for q in h.asker.questions] == [
         (None, None),
-        ("followup-v1", "gpt-test"),
+        ("followup-v3", "gpt-test"),
         (None, None),
-        ("followup-v1", "gpt-test"),
-        ("followup-v1", "gpt-test"),
+        ("followup-v3", "gpt-test"),
+        ("followup-v3", "gpt-test"),
     ]
     assert [q.criteria for q in h.asker.questions][1] == "꼬리 기준 1"
     # 질문 수는 5개로 유지한다
@@ -1138,7 +1154,7 @@ def test_reactions_judge_against_question_actually_asked() -> None:
     run_async(scenario, followups=FakeFollowups())
 
 
-# 기준: AI 명세 2.2 예비 질문(답변이 끝난 시점부터 4초 안에 생성하지 못하면 미리 만든 질문)
+# 기준: AI 명세 2.2 예비 질문(답변이 끝난 시점부터 대기 상한 안에 생성하지 못하면 미리 만든 질문)
 def test_slow_generation_falls_back_to_prepared_questions(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(interview_module, "FOLLOWUP_TIMEOUT", 0.05)
     followups = FakeFollowups()
@@ -1176,19 +1192,95 @@ def test_time_limit_counts_from_answer_end_not_from_next_question(
     assert waited[0] < 0.45
 
 
-def test_generation_failure_replaces_fourth_and_fifth_together() -> None:
+# 기준: AI 명세 2.2 5번 준비 표(4번 생성에 실패하면 앞 질문 없이 5번을 생성)
+def test_fourth_generation_failure_generates_fifth_without_previous() -> None:
     followups = FakeFollowups()
-    followups.errors = [None, FollowupError("questions가 2개가 아니다")]
+    followups.errors = [None, FollowupError("questions가 1개가 아니다")]
     h = run_async(auto_submit_every_question(), followups=followups)
 
+    assert followups.calls[2] == (Persona.DEVIL, "질문 3", "기준", "답변", None, True)
     assert [q.content for q in h.asker.questions] == [
         "질문 1",
         "꼬리 질문 1-1",
         "질문 3",
         "질문 4",
-        "질문 5",
+        "꼬리 질문 3-1",
     ]
-    assert [audio for _, _, audio in h.asker.asked][3:] == ["audio-4", "audio-5"]
+    assert [audio for _, _, audio in h.asker.asked][3:] == ["audio-4", "audio-꼬리 질문 3-1"]
+
+
+# 기준: AI 명세 2.2 5번 준비 표(4번이 대기 상한을 넘겨 생성되면 그 질문을 5번으로 출제)
+def test_late_fourth_followup_is_asked_as_fifth(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(interview_module, "FOLLOWUP_TIMEOUT", 0.05)
+    followups = FakeFollowups()
+    late = followups.holds[1] = asyncio.Event()
+
+    async def scenario(h: Harness) -> None:
+        for _ in range(3):
+            (await h.next_session()).speak()
+        await asked(h, 4)
+        late.set()
+        await until(lambda: len(h.sessions) == 4)
+        h.sessions[3].speak()
+        await asked(h, 5)
+
+    h = run_async(scenario, followups=followups)
+
+    assert [q.content for q in h.asker.questions][3:] == ["질문 4", "꼬리 질문 3-1"]
+    # 늦게 생성된 질문을 그대로 사용하므로 5번을 따로 생성하지 않는다
+    assert len(followups.calls) == 2
+
+
+# 기준: AI 명세 2.2 예비 질문(5번은 4번 답변이 끝날 때까지 없으면 대기 상한만큼 더 기다림)
+@pytest.mark.parametrize("arrives", [True, False], ids=["within-limit", "never"])
+def test_fifth_followup_waits_limit_after_fourth_answer(
+    monkeypatch: pytest.MonkeyPatch, arrives: bool
+) -> None:
+    monkeypatch.setattr(interview_module, "FOLLOWUP_TIMEOUT", 0.3)
+    followups = FakeFollowups()
+    fifth = followups.holds[2] = asyncio.Event()
+    waited: list[float] = []
+
+    async def scenario(h: Harness) -> None:
+        loop = asyncio.get_running_loop()
+        for _ in range(4):
+            (await h.next_session()).speak()
+        await until(lambda: len(h.answers) == 4)
+        answered = loop.time()
+        if arrives:
+            await asyncio.sleep(0.1)
+            fifth.set()
+        await asked(h, 5)
+        waited.append(loop.time() - answered)
+
+    h = run_async(scenario, followups=followups)
+
+    if arrives:
+        assert h.asker.questions[4].content == "꼬리 질문 3-2"
+    else:
+        assert h.asker.questions[4].content == "질문 5"
+        # 4번 답변이 끝난 뒤 대기 상한 0.3초를 기다린 뒤 예비 질문을 출제한다
+        assert waited[0] >= 0.25
+
+
+# 기준: AI 명세 2.2(직전 답변을 전송하지 않았으면 예비 질문)
+def test_unsaved_third_answer_gets_prepared_fourth_and_fifth() -> None:
+    async def scenario(h: Harness) -> None:
+        for _ in range(2):
+            (await h.next_session()).speak()
+        await asked(h, 3)
+        h.saved = False
+        await until(lambda: len(h.sessions) == 3)
+        h.sessions[2].speak()
+        await asked(h, 4)
+        h.saved = True
+        await until(lambda: len(h.sessions) == 4)
+        h.sessions[3].speak()
+        await asked(h, 5)
+
+    h = run_async(scenario, followups=FakeFollowups())
+
+    assert [q.content for q in h.asker.questions][3:] == ["질문 4", "질문 5"]
 
 
 def test_unexpected_generation_error_still_falls_back() -> None:
@@ -1250,7 +1342,7 @@ def test_chat_followup_uses_submitted_answer_text() -> None:
 
     followups = FakeFollowups()
     h = run_async(scenario, mode="CHAT", persona="COFFEE_CHAT", followups=followups)
-    assert followups.calls == [(Persona.COFFEE_CHAT, "질문 1", "기준", "채팅 답변", 1)]
+    assert followups.calls == [(Persona.COFFEE_CHAT, "질문 1", "기준", "채팅 답변", None, False)]
     assert h.asker.questions[1].content == "꼬리 질문 1-1"
 
 

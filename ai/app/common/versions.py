@@ -84,6 +84,7 @@ REGISTRY = VersionRegistry(
             "cover-letter-check-v2",
             "followup-v1",
             "followup-v2",
+            "followup-v3",
             "group-followup-v1",
         }
     ),
