@@ -1,0 +1,1756 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>한끗 코드 구조</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+  :root {
+    --brand: #ff8a3d;
+    --brand-ink: #e2610f;
+    --brand-soft: #fff2e9;
+    --text-1: #191f28;
+    --text-2: #4e5968;
+    --text-3: #8b95a1;
+    --bg: #fffbf8;
+    --surface: #f2f4f6;
+    --line: #e5e8eb;
+    --white: #ffffff;
+    --fe: #3182f6;   --fe-soft: #eef3ff;
+    --be: #12a06a;   --be-soft: #e7f7ef;
+    --ai: #7c5cff;   --ai-soft: #f1edff;
+    --infra: #b26b00; --infra-soft: #fff6dd;
+    --data: #4e5968; --data-soft: #f2f4f6;
+    --stage-w: 1280px;
+    --stage-h: 720px;
+    --sans: "Pretendard Variable", Pretendard, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+    --mono: "JetBrains Mono", "D2Coding", Consolas, "SFMono-Regular", Menlo, "Pretendard Variable", Pretendard, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #15171c;
+    color: var(--text-1);
+    font-family: var(--sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .viewport { position: fixed; inset: 0; }
+  .stage {
+    position: absolute;
+    left: 50%; top: 50%;
+    width: var(--stage-w);
+    height: var(--stage-h);
+    background: var(--bg);
+    transform: translate(-50%, -50%);
+    transform-origin: center center;
+    overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  .slide {
+    position: absolute; inset: 0;
+    padding: 48px 68px 64px;
+    display: none;
+    flex-direction: column;
+  }
+  .slide.active { display: flex; }
+
+  /* 공통 머리 */
+  .head { margin-bottom: 22px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 14px; font-weight: 700; letter-spacing: .02em;
+    padding: 5px 12px; border-radius: 999px;
+    background: var(--brand-soft); color: var(--brand-ink);
+  }
+  .chip.fe { background: var(--fe-soft); color: var(--fe); }
+  .chip.be { background: var(--be-soft); color: var(--be); }
+  .chip.ai { background: var(--ai-soft); color: var(--ai); }
+  .chip.infra { background: var(--infra-soft); color: var(--infra); }
+  .chip.etc { background: var(--surface); color: var(--text-2); }
+  h2 { font-size: 34px; line-height: 1.25; margin: 12px 0 6px; font-weight: 800; letter-spacing: -.02em; }
+  .lead { font-size: 18px; color: var(--text-2); margin: 0; line-height: 1.5; }
+  code, .mono { font-family: var(--mono); font-size: .92em; }
+  .lead code, li code, p code { background: var(--surface); padding: 1px 6px; border-radius: 6px; color: var(--text-1); }
+
+  .foot {
+    position: absolute; left: 68px; right: 68px; bottom: 22px;
+    display: flex; justify-content: space-between; align-items: center;
+    font-size: 13px; color: var(--text-3);
+  }
+  .foot b { color: var(--brand-ink); font-weight: 700; }
+
+  /* 폴더 트리 */
+  .tree {
+    background: var(--white); border: 1px solid var(--line); border-radius: 16px;
+    padding: 18px 22px; font-size: 15px; line-height: 1.62;
+  }
+  .tree .r { display: grid; grid-template-columns: var(--tw, 300px) 1fr; gap: 14px; align-items: baseline; }
+  .tree .p { font-family: var(--mono); white-space: pre; color: var(--text-1); font-size: 14.5px; }
+  .tree .p .dim { color: var(--text-3); }
+  .tree .d { color: var(--text-2); font-size: 14.5px; }
+  .tree .r.hl .p { color: var(--brand-ink); font-weight: 700; }
+  .tree .r.g-core .p b { color: #12a06a; }
+  .tree .r.g-auth .p b { color: #3182f6; }
+  .tree .r.g-rec .p b { color: #e2610f; }
+  .tree .r.g-etc .p b { color: #6b7684; }
+  .tree .legend { display: flex; gap: 10px; justify-content: flex-end; }
+  .tree .legend i { font-style: normal; font-size: 12.5px; font-weight: 700; display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
+  .tree .legend i::before { content: ""; width: 9px; height: 9px; border-radius: 3px; background: currentColor; }
+  .tree .legend i.g-core::before { background: #12a06a; }
+  .tree .legend i.g-auth::before { background: #3182f6; }
+  .tree .legend i.g-rec::before { background: #e2610f; }
+  .tree .legend i.g-etc::before { background: #6b7684; }
+  .tree.big .p { font-size: 19px; }
+  .tree.big .d { font-size: 19px; }
+  .tree .r.fe .p b { color: var(--fe); }
+  .tree .r.be .p b { color: var(--be); }
+  .tree .r.ai .p b { color: var(--ai); }
+  .tree .r.infra .p b { color: var(--infra); }
+
+  /* 원칙 목록 */
+  .rules { display: flex; flex-direction: column; gap: 12px; }
+  .rule {
+    background: var(--white); border: 1px solid var(--line); border-radius: 14px;
+    padding: 14px 18px;
+  }
+  .rule h4 { margin: 0 0 4px; font-size: 17px; font-weight: 700; display: flex; gap: 10px; align-items: baseline; }
+  .rule h4 .n { color: var(--brand); font-weight: 800; font-size: 15px; font-family: var(--mono); }
+  .rule p { margin: 0; font-size: 14.5px; color: var(--text-2); line-height: 1.55; }
+
+  /* 핵심 파일 카드 */
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; flex: 1; min-height: 0; }
+  .card {
+    background: var(--white); border: 1px solid var(--line); border-radius: 16px;
+    padding: 16px 18px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .card .fn { font-family: var(--mono); font-size: 14.5px; font-weight: 700; color: var(--accent, var(--brand-ink)); word-break: break-all; line-height: 1.4; }
+  .card .role { font-size: 19px; font-weight: 800; display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .card .role .lines { font-size: 13px; color: var(--text-3); font-weight: 500; white-space: nowrap; font-family: var(--mono); }
+  .card ul { margin: 2px 0 0; padding-left: 18px; font-size: 16px; color: var(--text-2); line-height: 1.6; }
+  .card li + li { margin-top: 5px; }
+  .fe-scope { --accent: var(--fe); }
+  .be-scope { --accent: var(--be); }
+  .ai-scope { --accent: var(--ai); }
+  .infra-scope { --accent: var(--infra); }
+
+  .strip {
+    margin-top: 14px; display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+    font-size: 14px; color: var(--text-2);
+  }
+  .strip .tag { background: var(--surface); border-radius: 8px; padding: 5px 10px; }
+  .strip .tag b { color: var(--text-1); }
+
+  .two { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; flex: 1; min-height: 0; }
+
+  /* 표지 */
+  .cover { justify-content: center; padding-left: 96px; }
+  .cover .kicker { font-size: 18px; font-weight: 700; color: var(--brand-ink); }
+  .cover h1 { font-size: 54px; line-height: 1.22; margin: 18px 0 22px; font-weight: 800; letter-spacing: -.03em; }
+  .cover h1 em { font-style: normal; color: var(--brand); }
+  .cover .parts { display: flex; gap: 10px; }
+  .cover .parts .chip { font-size: 16px; padding: 7px 16px; }
+  .cover .meta { margin-top: 40px; font-size: 15px; color: var(--text-3); }
+  .cover .deco {
+    position: absolute; right: -80px; top: -80px; width: 460px; height: 460px; border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #ffd2b0 0%, var(--brand-soft) 55%, transparent 72%);
+  }
+  .cover .deco2 {
+    position: absolute; right: 120px; bottom: 70px; width: 140px; height: 140px; border-radius: 50%;
+    background: var(--brand-soft);
+  }
+
+  /* 통계 카드 */
+  .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
+  .stat { background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; border-left: 4px solid var(--accent); }
+  .stat .k { font-size: 13px; font-weight: 700; color: var(--accent); }
+  .stat .v { font-size: 26px; font-weight: 800; margin: 2px 0; letter-spacing: -.02em; }
+  .stat .v small { font-size: 15px; font-weight: 600; color: var(--text-2); }
+  .stat .s { font-size: 13.5px; color: var(--text-2); line-height: 1.45; }
+
+  /* 다이어그램 */
+  .diagram { background: var(--white); border: 1px solid var(--line); border-radius: 16px; padding: 14px 18px 8px; }
+  .diagram svg { width: 100%; height: auto; display: block; }
+  .diagram text { font-family: var(--sans); }
+  .tri { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+
+  /* 패키지 칩 그리드 */
+  .pkgs { display: flex; flex-direction: column; gap: 10px; }
+  .pkg-group { background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; }
+  .pkg-group h5 { margin: 0 0 8px; font-size: 13.5px; color: var(--text-3); font-weight: 700; }
+  .pkg-list { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pkg { font-family: var(--mono); font-size: 14px; padding: 6px 10px; border-radius: 9px; background: var(--surface); }
+  .pkg small { color: var(--text-3); margin-left: 4px; font-size: 12px; }
+  .pkg.main { background: var(--be-soft); color: var(--be); font-weight: 700; }
+  .layer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
+  .layer .box { font-family: var(--mono); font-size: 14px; padding: 7px 11px; border-radius: 9px; background: var(--be-soft); color: var(--be); font-weight: 700; }
+  .layer .box.sub { background: var(--surface); color: var(--text-2); font-weight: 600; }
+  .layer .arr { color: var(--text-3); font-weight: 700; }
+
+  /* 표 */
+  table.q { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--white); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; font-size: 15px; }
+  table.q th, table.q td { padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.45; }
+  table.q tr:last-child td { border-bottom: 0; }
+  table.q th { background: var(--surface); font-size: 13.5px; color: var(--text-2); font-weight: 700; }
+  table.q td.k { font-family: var(--mono); font-weight: 700; white-space: nowrap; }
+  .dir { display: inline-block; font-size: 12.5px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+  .dir.down { background: var(--be-soft); color: var(--be); }
+  .dir.up { background: var(--ai-soft); color: var(--ai); }
+  .dir.sync { background: var(--brand-soft); color: var(--brand-ink); }
+
+  /* 경계 다이어그램 (AI) */
+  .bounds { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-content: start; }
+  .bound { border-radius: 14px; padding: 12px 14px; border: 2px solid var(--ai); background: var(--white); }
+  .bound.w { border-color: var(--be); }
+  .bound h5 { margin: 0 0 6px; font-size: 14px; font-weight: 800; }
+  .bound .mono { display: block; font-size: 13.5px; line-height: 1.6; color: var(--text-2); }
+  .bound .cmd { margin-top: 6px; font-size: 12.5px; color: var(--text-3); font-family: var(--mono); }
+  .shared { grid-column: 1 / -1; border: 2px dashed var(--text-3); border-radius: 14px; padding: 10px 14px; background: var(--surface); font-size: 14px; color: var(--text-2); text-align: center; }
+  .shared b { color: var(--text-1); }
+  .x-rule { grid-column: 1 / -1; text-align: center; font-size: 14px; color: var(--danger, #f04452); font-weight: 700; }
+
+  /* 인프라 배치 */
+  .infra-map { display: grid; grid-template-columns: 1.35fr auto 1fr; gap: 10px; align-items: center; }
+  .host { border: 2px solid var(--infra); border-radius: 16px; background: var(--white); padding: 12px 14px; }
+  .host h5 { margin: 0 0 8px; font-size: 14.5px; font-weight: 800; color: var(--infra); }
+  .host .cs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .c { font-family: var(--mono); font-size: 12.5px; padding: 4px 8px; border-radius: 7px; background: var(--surface); }
+  .c.fe { background: var(--fe-soft); color: var(--fe); }
+  .c.be { background: var(--be-soft); color: var(--be); }
+  .c.ai { background: var(--ai-soft); color: var(--ai); }
+  .c.in { background: var(--infra-soft); color: var(--infra); }
+  .link { text-align: center; font-size: 12.5px; color: var(--text-3); font-weight: 700; line-height: 1.3; }
+  .link .ln { display: block; font-size: 22px; color: var(--infra); }
+  .asgs { display: flex; flex-direction: column; gap: 10px; }
+
+  /* 흐름 */
+  .flow { display: flex; flex-direction: column; gap: 10px; flex: 1; justify-content: space-between; }
+  .step { display: grid; grid-template-columns: 44px 150px 1fr; gap: 14px; align-items: center; background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px; }
+  .step .no { width: 36px; height: 36px; border-radius: 50%; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 800; font-size: 16px; }
+  .step .t { font-weight: 800; font-size: 18px; }
+  .step .path { display: flex; flex-wrap: wrap; gap: 7px; align-items: center; font-size: 15px; }
+  .step .path .c { font-size: 14px; padding: 5px 9px; }
+  .c.k { font-family: var(--sans); font-weight: 600; }
+  .step .path .ar { color: var(--text-3); font-weight: 700; }
+
+  /* 보조 폴더 */
+  .etc-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; flex: 1; min-height: 0; }
+  .etc { background: var(--white); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px; }
+  .etc .fn { font-family: var(--mono); font-size: 16px; font-weight: 800; color: var(--text-1); }
+  .etc .fn { font-size: 18px; }
+  .etc .stack { font-size: 14px; color: var(--text-3); margin: 4px 0 12px; }
+  .etc ul { margin: 0; padding-left: 18px; font-size: 16px; color: var(--text-2); line-height: 1.65; }
+  .etc li + li { margin-top: 6px; }
+
+  /* 카드 호버 코드 미리보기 */
+  .card[data-code] { position: relative; transition: border-color .15s, box-shadow .15s; outline: none; }
+  .card[data-code]:hover, .card[data-code]:focus-visible, .card[data-code].open {
+    border-color: var(--accent); box-shadow: 0 8px 22px rgba(25, 31, 40, .08);
+  }
+  .card[data-code] .code-hint {
+    position: absolute; top: 14px; right: 16px;
+    font-family: var(--mono); font-size: 12px; font-weight: 700;
+    color: var(--text-3); background: var(--surface); padding: 2px 7px; border-radius: 6px;
+  }
+  .card[data-code]:hover .code-hint, .card[data-code].open .code-hint { color: var(--accent); }
+  .code-pop {
+    position: absolute; left: 68px; right: 68px; z-index: 4;
+    display: none; flex-direction: column; pointer-events: none; overflow: hidden;
+    background: #10131a; color: #e6e9ef; border-radius: 14px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, .35); padding: 12px 0 12px;
+  }
+  .code-pop.show { display: flex; }
+  .code-pop .ch {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 16px;
+    padding: 0 20px 10px; margin-bottom: 8px; border-bottom: 1px solid rgba(255, 255, 255, .08); font-size: 13px;
+  }
+  .code-pop .ch .path { font-family: var(--mono); font-weight: 700; color: #ffb784; }
+  .code-pop .ch .note { color: #8b95a1; }
+  .code-pop .body { font-family: var(--mono); font-size: var(--code-fs, 14px); line-height: 1.55; overflow: hidden; flex: 1; min-height: 0; }
+  .code-pop .row { display: grid; grid-template-columns: 58px 1fr; padding-right: 20px; }
+  .code-pop .no { text-align: right; padding-right: 14px; color: #5b6472; }
+  .code-pop .tx { white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+  .code-pop .row.hl { background: rgba(255, 138, 61, .14); box-shadow: inset 3px 0 0 var(--brand); }
+  .code-pop .row.hl .no { color: #ffb784; }
+  .code-pop .row.gap .no, .code-pop .row.gap .tx { color: #5b6472; }
+  .code-pop .cm { color: #7f8a99; font-family: var(--sans); }
+
+  /* 핵심 기능 흐름도 */
+  .fd { position: relative; flex: none; background: var(--white); border: 1px solid var(--line); border-radius: 16px; }
+  .fd svg { position: absolute; inset: 0; overflow: visible; }
+  .fd-edge path { fill: none; stroke: #9aa3ae; stroke-width: 2; transition: stroke .15s; }
+  .fd-edge circle { fill: var(--brand); transition: r .15s; }
+  .fd-edge text { fill: #fff; font: 800 13.5px var(--sans); text-anchor: middle; dominant-baseline: central; }
+  .slide:has(.fd) { padding-bottom: 46px; }
+  .slide:has(.fd) .head { margin-bottom: 14px; }
+  .fd-edge.hot path { stroke: var(--brand-ink); stroke-width: 3; }
+  .fd-edge.hot circle { fill: var(--brand-ink); }
+  .fd-node {
+    position: absolute; border-radius: 12px; border: 1.5px solid; padding: 10px 10px 8px;
+    display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; gap: 2px;
+  }
+  .fd-node .tag {
+    position: absolute; top: -11px; left: 10px; padding: 2px 9px; border-radius: 999px;
+    font-size: 11.5px; font-weight: 800; color: #fff; letter-spacing: .02em;
+  }
+  .fd-node b { font-size: 18px; font-weight: 800; }
+  .fd-node small { font-size: 13px; color: var(--text-2); line-height: 1.35; white-space: pre-line; }
+  .fd-node.p-fe { border-color: var(--fe); background: var(--fe-soft); } .fd-node.p-fe .tag { background: var(--fe); } .fd-node.p-fe b { color: var(--fe); }
+  .fd-node.p-be { border-color: var(--be); background: var(--be-soft); } .fd-node.p-be .tag { background: var(--be); } .fd-node.p-be b { color: var(--be); }
+  .fd-node.p-ai { border-color: var(--ai); background: var(--ai-soft); } .fd-node.p-ai .tag { background: var(--ai); } .fd-node.p-ai b { color: var(--ai); }
+  .fd-node.p-infra { border-color: var(--infra); background: var(--infra-soft); } .fd-node.p-infra .tag { background: var(--infra); } .fd-node.p-infra b { color: var(--infra); }
+  .fd-node.p-data { border-color: #6b7684; background: var(--surface); } .fd-node.p-data .tag { background: #6b7684; }
+  .fd-node.p-ext { border: 1.5px dashed #a7b0ba; background: var(--white); } .fd-node.p-ext .tag { background: #a7b0ba; }
+  .fd-node.p-user { border-color: #c9cfd6; background: var(--surface); } .fd-node.p-user .tag { background: #4e5968; }
+  .fd-steps {
+    list-style: none; margin: auto 0 0; padding: 14px 0 0; counter-reset: s;
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 18px;
+  }
+  .fd-steps li { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; line-height: 1.45; color: var(--text-2); border-radius: 8px; padding: 2px 4px; cursor: default; }
+  .fd-steps li::before {
+    counter-increment: s; content: counter(s); flex: none; width: 21px; height: 21px; border-radius: 50%;
+    background: var(--brand); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; margin-top: 0;
+  }
+  .fd-steps li b { color: var(--text-1); margin-right: 2px; }
+  .fd-steps li.hot { background: var(--brand-soft); }
+
+  /* 핵심 코드 장: 고정 코드 패널 + 설명 */
+  .code-page { grid-template-columns: 1.8fr 1fr; }
+  .code-pop.code-panel { position: static; display: flex; pointer-events: auto; box-shadow: none; z-index: auto; border-radius: 16px; min-height: 0; }
+  .code-panel .body { font-size: var(--code-fs, 15px); line-height: 1.45; }
+  .code-panel .row[data-tip] { cursor: help; }
+  .code-panel .row[data-tip] .no { text-decoration: underline dotted #ffb784; text-underline-offset: 3px; }
+  .code-panel .row.on { background: rgba(255, 138, 61, .30); }
+  .code-tip {
+    position: absolute; z-index: 6; display: none; pointer-events: none;
+    background: var(--white); color: var(--text-1); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 14px 36px rgba(16, 19, 26, .28); padding: 10px 14px;
+  }
+  .code-tip.show { display: block; }
+  .code-tip b { display: block; font-size: 13px; color: var(--brand-ink); margin-bottom: 3px; }
+  .code-tip p { margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--text-2); }
+  .rule { transition: border-color .15s, box-shadow .15s; }
+  .rule.linked { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(255, 138, 61, .25); }
+
+  /* 진행 표시 · 조작 */
+  .progress { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--brand); transition: width .25s ease; }
+  .nav {
+    position: fixed; right: 18px; bottom: 16px; display: flex; gap: 6px; align-items: center;
+    opacity: .25; transition: opacity .2s; z-index: 5;
+  }
+  .nav:hover, .nav:focus-within { opacity: 1; }
+  .nav button {
+    border: 0; background: rgba(255,255,255,.12); color: #fff; width: 38px; height: 38px; border-radius: 10px;
+    font-size: 18px; cursor: pointer; font-family: var(--sans);
+  }
+  .nav button:hover { background: rgba(255,255,255,.22); }
+  .nav button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+  .nav .count { color: #fff; font-size: 13px; min-width: 56px; text-align: center; font-variant-numeric: tabular-nums; }
+
+  @media print {
+    @page { size: 1280px 720px; margin: 0; }
+    body { background: #fff; overflow: visible; }
+    .viewport { position: static; display: block; }
+    .stage { position: static; transform: none !important; box-shadow: none; width: auto; height: auto; overflow: visible; background: none; }
+    .slide { display: flex !important; position: relative; width: 1280px; height: 720px; page-break-after: always; break-after: page; background: var(--bg); }
+    .nav, .progress, .code-pop:not(.code-panel), .code-hint, .code-tip { display: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="viewport">
+<div class="stage" id="stage">
+
+<!-- 1. 표지 -->
+<section class="slide cover">
+  <div class="deco"></div><div class="deco2"></div>
+  <div class="kicker">한끗 · AI 실전 모의면접</div>
+  <h1>기술 파트별<br><em>코드 패키지(폴더) 구조</em> 및<br>핵심 코드 파일 설명</h1>
+  <div class="parts">
+    <span class="chip fe">Frontend</span>
+    <span class="chip be">Backend</span>
+    <span class="chip ai">AI</span>
+    <span class="chip infra">Infra</span>
+  </div>
+</section>
+
+<!-- 2. 저장소 전체 지도 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">전체 구조</span>
+    <h2>저장소 폴더 구성 (모노레포)</h2>
+  </div>
+  <div class="two" style="grid-template-columns: 1fr;">
+    <div class="tree big" style="--tw: 360px; line-height: 1.9; padding: 20px 36px;">
+      <div class="r"><span class="p">S15P31A301/</span><span class="d"></span></div>
+      <div class="r fe"><span class="p"><span class="dim">├─ </span><b>frontend/</b></span><span class="d">Next.js 16 사용자 화면</span></div>
+      <div class="r be"><span class="p"><span class="dim">├─ </span><b>backend/</b></span><span class="d">Spring Boot 4.1 API 서버</span></div>
+      <div class="r ai"><span class="p"><span class="dim">├─ </span><b>ai/</b></span><span class="d">실시간 면접 에이전트 + 큐 작업자</span></div>
+      <div class="r infra"><span class="p"><span class="dim">├─ </span><b>deploy/</b></span><span class="d">운영 · 개발 compose, ASG 키트, 모니터링</span></div>
+      <div class="r infra"><span class="p"><span class="dim">├─ </span><b>.gitlab-ci.yml</b></span><span class="d">경로별 빌드 · 테스트 · 배포</span></div>
+      <div class="r infra"><span class="p"><span class="dim">├─ </span><b>loadtest/</b></span><span class="d">k6 부하 테스트 시나리오 · 보고서</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>admin/</span><span class="d">React + Vite 관리자 웹</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>mock/</span><span class="d">FE 개발용 목 API 서버</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>company-pipeline/</span><span class="d">회사 카드 파이프라인 (Airflow)</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>shared/</span><span class="d">AI · 파이프라인 공용 분류 패키지</span></div>
+      <div class="r"><span class="p"><span class="dim">└─ </span>docs/ · exec/</span><span class="d">설계 · 명세 · 포팅 매뉴얼</span></div>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 3. 파트 연결 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">전체 구조</span>
+    <h2>파트 간 연결 구조</h2>
+  </div>
+  <div class="diagram">
+    <svg viewBox="0 0 1136 372" role="img" aria-label="브라우저, Nginx, frontend, backend, PostgreSQL, Redis, LiveKit, ai/agent, ai/worker 연결도">
+      <defs>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M0,0 L10,5 L0,10 z" fill="#8b95a1"/>
+        </marker>
+      </defs>
+      <g stroke="#8b95a1" stroke-width="2" fill="none">
+        <line x1="160" y1="72" x2="226" y2="72" marker-end="url(#ah)"/>
+        <line x1="390" y1="72" x2="456" y2="72" marker-end="url(#ah)"/>
+        <line x1="650" y1="72" x2="716" y2="72" marker-end="url(#ah)"/>
+        <line x1="910" y1="56" x2="972" y2="46" marker-end="url(#ah)"/>
+        <line x1="910" y1="92" x2="972" y2="132" marker-start="url(#ah)" marker-end="url(#ah)"/>
+        <line x1="790" y1="110" x2="500" y2="262" marker-end="url(#ah)"/>
+        <line x1="80" y1="110" x2="296" y2="290" marker-start="url(#ah)" marker-end="url(#ah)"/>
+        <line x1="520" y1="296" x2="636" y2="296" marker-start="url(#ah)" marker-end="url(#ah)"/>
+        <line x1="1056" y1="166" x2="1056" y2="256" marker-start="url(#ah)" marker-end="url(#ah)"/>
+        <line x1="840" y1="276" x2="972" y2="160" stroke-dasharray="6 5" marker-end="url(#ah)"/>
+      </g>
+      <g font-size="13" fill="#4e5968" font-weight="600" stroke="#ffffff" stroke-width="5" paint-order="stroke">
+        <text x="193" y="60" text-anchor="middle">HTTPS</text>
+        <text x="683" y="60" text-anchor="middle">REST</text>
+        <text x="652" y="198" text-anchor="middle">방 생성 · 토큰 · 에이전트 배정</text>
+        <text x="132" y="222" text-anchor="middle">음성 · 영상 · RPC</text>
+        <text x="578" y="284" text-anchor="middle">음성 · RPC</text>
+        <text x="1044" y="206" text-anchor="end">작업 큐 · 결과 큐</text>
+        <text x="900" y="244" text-anchor="end">결과 전송</text>
+      </g>
+      <!-- 상자 -->
+      <g font-size="17" font-weight="800" text-anchor="middle">
+        <rect x="0" y="34" width="160" height="76" rx="12" fill="#f2f4f6" stroke="#c9cfd6"/>
+        <text x="80" y="68" fill="#191f28">브라우저</text>
+        <text x="80" y="90" font-size="12.5" font-weight="500" fill="#8b95a1">사용자</text>
+
+        <rect x="230" y="34" width="160" height="76" rx="12" fill="#fff6dd" stroke="#b26b00"/>
+        <text x="310" y="68" fill="#b26b00">Nginx :443</text>
+        <text x="310" y="90" font-size="12.5" font-weight="500" fill="#8b95a1">deploy/prod/nginx.conf</text>
+
+        <rect x="460" y="34" width="190" height="76" rx="12" fill="#eef3ff" stroke="#3182f6"/>
+        <text x="555" y="68" fill="#3182f6">frontend/</text>
+        <text x="555" y="90" font-size="12.5" font-weight="500" fill="#8b95a1">Next.js 서버에서 API 호출</text>
+
+        <rect x="720" y="34" width="190" height="76" rx="12" fill="#e7f7ef" stroke="#12a06a"/>
+        <text x="815" y="68" fill="#12a06a">backend/</text>
+        <text x="815" y="90" font-size="12.5" font-weight="500" fill="#8b95a1">Spring Boot</text>
+
+        <rect x="976" y="16" width="160" height="58" rx="12" fill="#f2f4f6" stroke="#c9cfd6"/>
+        <text x="1056" y="44" fill="#4e5968">PostgreSQL</text>
+        <text x="1056" y="63" font-size="12.5" font-weight="500" fill="#8b95a1">영속 상태</text>
+
+        <rect x="976" y="106" width="160" height="58" rx="12" fill="#f2f4f6" stroke="#c9cfd6"/>
+        <text x="1056" y="134" fill="#4e5968">Redis</text>
+        <text x="1056" y="153" font-size="12.5" font-weight="500" fill="#8b95a1">진행 상태 · 작업 큐</text>
+
+        <rect x="300" y="258" width="220" height="76" rx="12" fill="#fff6dd" stroke="#b26b00"/>
+        <text x="410" y="292" fill="#b26b00">LiveKit + Egress</text>
+        <text x="410" y="314" font-size="12.5" font-weight="500" fill="#8b95a1">실시간 방 · 트랙 녹화</text>
+
+        <rect x="640" y="258" width="200" height="76" rx="12" fill="#f1edff" stroke="#7c5cff"/>
+        <text x="740" y="292" fill="#7c5cff">ai/app/agent</text>
+        <text x="740" y="314" font-size="12.5" font-weight="500" fill="#8b95a1">실시간 면접관</text>
+
+        <rect x="976" y="258" width="160" height="76" rx="12" fill="#f1edff" stroke="#7c5cff"/>
+        <text x="1056" y="292" fill="#7c5cff">ai/app/worker</text>
+        <text x="1056" y="314" font-size="12.5" font-weight="500" fill="#8b95a1">질문 · 채점 · 녹화 합치기</text>
+      </g>
+    </svg>
+  </div>
+  <div class="tri">
+    <div class="rule"><h4><span class="n">01</span>API 호출은 Next.js 서버에서만</h4><p>서버 컴포넌트 · 서버 액션에서 BE 호출, 토큰은 httpOnly 쿠키에 저장</p></div>
+    <div class="rule"><h4><span class="n">02</span>BE ↔ AI는 Redis 큐 통신</h4><p>AI 서버 HTTP는 <code>/health</code>만 제공, 작업 · 결과는 Redis 리스트로 전달</p></div>
+    <div class="rule"><h4><span class="n">03</span>실시간 통신은 LiveKit</h4><p>음성 · 반응 · 답변 제출은 브라우저와 에이전트가 LiveKit 방에서 직접 송수신</p></div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 4. FE 구조 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip fe">Frontend · frontend/</span>
+    <h2>Frontend 폴더 구조</h2>
+    <p class="lead">Next.js 16 App Router · React 19 · TypeScript · Tailwind 4 · Three.js · MediaPipe · LiveKit Client · Zustand</p>
+  </div>
+  <div class="two" style="grid-template-columns: 1.3fr 1fr;">
+    <div class="tree" style="--tw: 260px; padding: 14px 20px;">
+      <div class="r"><span class="p">frontend/src/</span><span class="d"></span></div>
+      <div class="r fe"><span class="p"><span class="dim">├─ </span><b>proxy.ts</b></span><span class="d">토큰 사전 재발급 · 로그인 여부별 리다이렉트</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>app/</span><span class="d">App Router (폴더 = 화면 주소)</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>(landing) (auth)</span><span class="d">랜딩 · 로그인 · 가입</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>(main)/</span><span class="d">로그인 후 화면 (헤더 있음)</span></div>
+      <div class="r"><span class="p"><span class="dim">│  │  ├─ </span>practice/</span><span class="d">연습 시작 4단계 (지원서→면접관→방식→장치)</span></div>
+      <div class="r"><span class="p"><span class="dim">│  │  └─ </span>interview/[id]/</span><span class="d">결과 · 다시보기</span></div>
+      <div class="r fe"><span class="p"><span class="dim">│  ├─ </span><b>interview/[sessionId]/</b></span><span class="d">면접방 (헤더 없는 전체 화면)</span></div>
+      <div class="r"><span class="p"><span class="dim">│  └─ </span>api/auth/</span><span class="d">렌더 중 토큰 재발급 Route Handler</span></div>
+      <div class="r fe"><span class="p"><span class="dim">├─ </span><b>components/interview/</b></span><span class="d">3D 무대 · LiveKit 훅 · 시선 추적 훅</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>lib/</span><span class="d">도메인별 actions · queries · schemas</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>api/</span><span class="d">axios 클라이언트 · 재발급 · 오류 처리</span></div>
+      <div class="r fe"><span class="p"><span class="dim">│  └─ </span><b>interviewer/</b></span><span class="d">Three.js 면접관 (표정 · 립싱크)</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>stores/</span><span class="d">zustand 상태 8개</span></div>
+      <div class="r"><span class="p"><span class="dim">└─ </span>types/api/</span><span class="d">Swagger 장별 요청 · 응답 타입</span></div>
+    </div>
+    <div class="rules">
+      <div class="rule"><h4><span class="n">01</span>라우트 그룹 + _components</h4><p>URL에 노출되지 않는 <code>(그룹)</code>으로 레이아웃 분리, 화면 전용 컴포넌트는 해당 화면의 <code>_components/</code>에 배치</p></div>
+      <div class="rule"><h4><span class="n">02</span>면접방 라우트 분리</h4><p><code>app/interview/[sessionId]</code>는 헤더 없는 전체 화면, 결과 · 다시보기는 <code>(main)</code> 하위에 배치</p></div>
+      <div class="rule"><h4><span class="n">03</span>서버 전용 API 호출</h4><p>조회는 <code>queries.ts</code>(서버 컴포넌트), 변경은 <code>actions.ts</code>(서버 액션)에서 처리, 클라이언트 코드는 API 클라이언트 미사용</p></div>
+      <div class="rule"><h4><span class="n">04</span>API 계약 일원화</h4><p>API 주소는 <code>lib/api/endpoints.ts</code>, 요청 · 응답 타입은 <code>types/api/&lt;장&gt;/</code>에서 관리</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 5. FE 핵심 파일 -->
+<section class="slide fe-scope">
+  <div class="head">
+    <span class="chip fe">Frontend</span>
+    <h2>Frontend 핵심 파일</h2>
+  </div>
+  <div class="cards">
+    <div class="card">
+      <div class="fn">app/interview/[sessionId]/page.tsx</div>
+      <div class="role">면접방 진입 <span class="lines">72줄</span></div>
+      <ul>
+        <li>서버에서 세션 상태 조회 후 라우팅</li>
+        <li>READY → 장치 점검, 진행 중 → 면접방, COMPLETED → 결과</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">…/_components/interview-room.tsx</div>
+      <div class="role">면접방 화면 <span class="lines">937줄</span></div>
+      <ul>
+        <li>화상 · 채팅 면접 화면 분기</li>
+        <li>2초 주기 <code>router.refresh()</code>로 질문 갱신</li>
+        <li>마지막 답변 후 종료(5.8) 요청</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">components/interview/use-interview-room.ts</div>
+      <div class="role">LiveKit 연결 훅 <span class="lines">663줄</span></div>
+      <ul>
+        <li>토큰(5.14) → 방 접속 → 마이크 · 카메라 송출</li>
+        <li>에이전트 RPC 수신, zod로 검증</li>
+        <li>[답변 완료] RPC 전송</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">lib/interviewer/scene.ts</div>
+      <div class="role">Three.js 면접관 <span class="lines">548줄</span></div>
+      <ul>
+        <li>면접관별 GLB 모델 · 배경 · 조명 로드</li>
+        <li>표정 규칙, 한글 모음 립싱크, 끄덕임</li>
+        <li>변경된 프레임만 렌더링</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">components/interview/use-gaze-tracker.ts</div>
+      <div class="role">MediaPipe 시선 분석 <span class="lines">171줄</span></div>
+      <ul>
+        <li>초당 10회 얼굴 랜드마크 측정</li>
+        <li>영상 외부 전송 없이 시선 비율(%)만 전송</li>
+        <li>인상 판단용 사진 1초당 1장 전송</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">src/proxy.ts · lib/api/token-refresh.ts</div>
+      <div class="role">인증 <span class="lines">81 · 57줄</span></div>
+      <ul>
+        <li>만료 직전 토큰 사전 재발급</li>
+        <li>동시 요청 시 재발급 1회로 제한 (일회용 리프레시 토큰)</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- Frontend 핵심 코드 -->
+<section class="slide fe-scope">
+  <div class="head">
+    <span class="chip fe">Frontend</span>
+    <h2>Frontend 핵심 코드</h2>
+  </div>
+  <div class="two code-page">
+    <div class="code-pop code-panel" data-src="main-fe"></div>
+    <div class="rules">
+      <div class="rule"><h4><span class="n">01</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">02</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">03</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+    </div>
+  </div>
+<script type="text/x-code" id="main-fe" data-path="frontend/src/components/interview/use-interview-room.ts" data-note="후보 · 작성 예정">
+1|// 핵심 코드 발췌 자리
+2|// 형식: 줄번호|원문, 강조할 줄은 앞에 !, 생략 구간은 … 한 줄
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 6. BE 구조 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip be">Backend · backend/</span>
+    <h2>Backend 패키지 구조</h2>
+    <p class="lead">Java 21 · Spring Boot 4.1 · Spring Security(OAuth2 Resource Server) · JPA · Flyway · PostgreSQL 18 · Redis · LiveKit SDK · S3</p>
+  </div>
+  <div class="two" style="grid-template-columns: 1.2fr 1fr;">
+    <div class="tree" style="--tw: 290px; line-height: 1.5; padding: 14px 20px;">
+      <div class="r"><span class="p">com/ssafy/a301/</span><span class="d legend"><i class="g-core">면접</i><i class="g-auth">회원 · 인증</i><i class="g-rec">기록</i><i class="g-etc">공통</i></span></div>
+      <div class="r g-core"><span class="p"><span class="dim">├─ </span><b>interview/</b></span><span class="d">면접 세션 · AI 작업 · 면접방</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>controller/</span><span class="d">HTTP · 입력 검증</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>service/</span><span class="d">업무 흐름 · 트랜잭션</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>domain/</span><span class="d">엔티티 · 상태 전이</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>repository/</span><span class="d">DB · Redis 접근</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>room/</span><span class="d">LiveKit 어댑터</span></div>
+      <div class="r"><span class="p"><span class="dim">│  └─ </span>dto/ · mapper/</span><span class="d">요청 · 응답, 변환</span></div>
+      <div class="r g-core"><span class="p"><span class="dim">├─ </span><b>group/</b></span><span class="d">그룹 면접</span></div>
+      <div class="r g-core"><span class="p"><span class="dim">├─ </span><b>application/</b></span><span class="d">지원서 · 자기소개서</span></div>
+      <div class="r g-core"><span class="p"><span class="dim">├─ </span><b>result/</b></span><span class="d">결과 · 다시보기</span></div>
+      <div class="r g-auth"><span class="p"><span class="dim">├─ </span><b>auth/</b></span><span class="d">로그인 · JWT · OAuth</span></div>
+      <div class="r g-auth"><span class="p"><span class="dim">├─ </span><b>user/ · admin/</b></span><span class="d">회원 정보 · 관리자 API</span></div>
+      <div class="r g-rec"><span class="p"><span class="dim">├─ </span><b>practice/ · growth/</b></span><span class="d">연습 기록 · 스트릭 · 성장 리뷰</span></div>
+      <div class="r g-rec"><span class="p"><span class="dim">├─ </span><b>home/ · alarm/</b></span><span class="d">홈 통계 · 카카오 알림</span></div>
+      <div class="r g-etc"><span class="p"><span class="dim">├─ </span><b>company/ · inquiry/</b></span><span class="d">회사 카드 · 문의</span></div>
+      <div class="r g-etc"><span class="p"><span class="dim">├─ </span><b>storage/</b></span><span class="d">S3 Presigned URL</span></div>
+      <div class="r g-etc"><span class="p"><span class="dim">└─ </span><b>common/ · config/</b></span><span class="d">오류 처리 · 멱등성 · 설정</span></div>
+      <div class="r" style="margin-top: 4px;"><span class="p">resources/db/migration/</span><span class="d">Flyway V1~V32</span></div>
+    </div>
+    <div class="rules">
+      <div class="rule">
+        <h4><span class="n">01</span>도메인별 하위 패키지</h4>
+        <div class="layer"><span class="box">controller</span><span class="arr">→</span><span class="box">service</span><span class="arr">→</span><span class="box">repository</span></div>
+        <div class="layer"><span class="box sub">domain</span><span class="box sub">dto</span><span class="box sub">mapper</span><span style="font-size:13.5px; color:var(--text-3);">엔티티 · 요청/응답 · 변환</span></div>
+        <p>controller → repository 직접 참조 없음, 사용하는 계층만 생성 (growth · home · result는 repository 없음)</p>
+      </div>
+      <div class="rule">
+        <h4><span class="n">02</span>외부 시스템 인터페이스 분리</h4>
+        <p><code>InterviewRoom</code> → <code>LiveKitInterviewRoom</code><br><code>AiJobQueue</code> → <code>RedisAiJobQueue</code><br><code>SocialLoginClient</code> → 카카오 · 구글 구현<br>테스트 시 인터페이스만 Mock으로 교체</p>
+      </div>
+      <div class="rule">
+        <h4><span class="n">03</span>엔티티 메서드 기반 상태 전이</h4>
+        <p><code>InterviewSession.start() · end() · complete()</code> 등 엔티티 메서드로만 상태 변경, 허용되지 않는 전이는 409 반환</p>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 7. BE 핵심 파일 -->
+<section class="slide be-scope">
+  <div class="head">
+    <span class="chip be">Backend</span>
+    <h2>Backend 핵심 파일</h2>
+  </div>
+  <div class="cards">
+    <div class="card">
+      <div class="fn">interview/service/InterviewSessionService</div>
+      <div class="role">면접 생성 · 시작 · 종료 <span class="lines">463줄</span></div>
+      <ul>
+        <li>시작: 행 잠금 → 화상 동시 진행 상한 확인 → 방 생성</li>
+        <li>트랜잭션 롤백 시 생성한 방 정리</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">interview/room/LiveKitInterviewRoom</div>
+      <div class="role">LiveKit 어댑터 <span class="lines">580줄</span></div>
+      <ul>
+        <li>방 생성 + 트랙 자동 녹화(Egress → S3)</li>
+        <li>에이전트 <code>a301-interviewer</code> 배정, 입장 토큰 서명</li>
+        <li>실패 시 방 삭제 후 503 반환</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">AiJobService · AiJobPublisher</div>
+      <div class="role">Transactional Outbox <span class="lines">30 · 94줄</span></div>
+      <ul>
+        <li>업무와 같은 트랜잭션으로 <code>ai_job_outbox</code>에 저장</li>
+        <li>커밋 직후 Redis 발행, 미발행 건은 5초 주기 재발행</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">AiResultConsumer · AiResultService</div>
+      <div class="role">AI 결과 수신 <span class="lines">192 · 821줄</span></div>
+      <ul>
+        <li>처리 중 목록으로 이동 후 처리 → 서버 장애 시에도 유실 없음</li>
+        <li>결과 13종 DB 반영, 지연 · 중복 메시지 폐기</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">common/idempotency/*</div>
+      <div class="role">멱등성 처리 <span class="lines">5파일</span></div>
+      <ul>
+        <li><code>@Idempotent</code> 어노테이션으로 적용, 키는 Redis에 저장</li>
+        <li>처리 중인 동일 요청은 대기 후 같은 응답 반환 → 면접 중복 생성 방지</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">domain/InterviewSession · SessionStatus</div>
+      <div class="role">면접 상태 기계 <span class="lines">191 · 31줄</span></div>
+      <ul>
+        <li>READY → IN_PROGRESS → ANALYZING → COMPLETED (+ ABORTED · FAILED · START_FAILED)</li>
+        <li>질문 준비율 · 분석 단계 등 진행 상태는 Redis Hash에 저장</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- Backend 핵심 코드 -->
+<section class="slide be-scope">
+  <div class="head">
+    <span class="chip be">Backend</span>
+    <h2>Backend 핵심 코드</h2>
+  </div>
+  <div class="two code-page">
+    <div class="code-pop code-panel" data-src="main-be"></div>
+    <div class="rules">
+      <div class="rule"><h4><span class="n">01</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">02</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">03</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+    </div>
+  </div>
+<script type="text/x-code" id="main-be" data-path="backend/…/interview/service/AiJobPublisher.java" data-note="후보 · 작성 예정">
+1|// 핵심 코드 발췌 자리
+2|// 형식: 줄번호|원문, 강조할 줄은 앞에 !, 생략 구간은 … 한 줄
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 8. BE ↔ AI 큐 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">Backend ↔ AI</span>
+    <h2>Backend ↔ AI Redis 큐</h2>
+    <p class="lead">대기 시간이 중요한 작업과 오래 걸리는 작업을 큐 단위로 분리</p>
+  </div>
+  <table class="q">
+    <thead><tr><th style="width: 220px;">큐</th><th style="width: 110px;">방향</th><th style="width: 330px;">작업 / 메시지</th><th>분리 이유 · 처리 파일</th></tr></thead>
+    <tbody>
+      <tr><td class="k">ai:jobs:plan</td><td><span class="dir down">BE → AI</span></td><td>PLAN, EXTRACT_CLAIMS (질문 생성)</td><td>사용자가 대기하는 질문 생성(3분 마감) 지연 방지 · <code>plan/job.py</code></td></tr>
+      <tr><td class="k">ai:jobs:recording</td><td><span class="dir down">BE → AI</span></td><td>MERGE_RECORDING (녹화 병합)</td><td>ffmpeg 장시간 작업 분리 · <code>recording/job.py</code></td></tr>
+      <tr><td class="k">ai:jobs</td><td><span class="dir down">BE → AI</span></td><td>SCORE_ANSWER, EVALUATE (채점 · 결과)</td><td>기본 작업자 · <code>scoring/job.py</code>, <code>result/job.py</code></td></tr>
+      <tr><td class="k">ai:results</td><td><span class="dir up">AI → BE</span></td><td>plan.completed, answer.scored, evaluation.completed, recording.merged …</td><td><code>AiResultConsumer</code> 수신 → <code>AiResultService</code> 반영</td></tr>
+      <tr><td class="k">ai:results:group</td><td><span class="dir up">AI → BE</span></td><td>그룹 면접 차례 전환 메시지</td><td>무거운 결과 메시지로 인한 차례 전환 지연 방지 · <code>GroupResultConsumer</code></td></tr>
+      <tr><td class="k">ai:checks</td><td><span class="dir sync">동기</span></td><td>자기소개서 검증 요청 · 응답</td><td>지원서 저장 전 최대 8초 대기 · <code>RedisCoverLetterCheckQueue</code></td></tr>
+    </tbody>
+  </table>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 9. AI 구조 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip ai">AI · ai/</span>
+    <h2>AI 폴더 구조</h2>
+    <p class="lead">Python 3.13 · LiveKit Agents · Redis · uv · Soniox(STT) · ElevenLabs(TTS) · Jev(반응 판단) · GMS(LLM)</p>
+  </div>
+  <div class="two" style="grid-template-columns: 1.2fr 1fr;">
+    <div class="tree" style="--tw: 210px;">
+      <div class="r"><span class="p">ai/app/</span><span class="d"></span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>main.py</span><span class="d">FastAPI (<code>/health</code>만 제공)</span></div>
+      <div class="r ai"><span class="p"><span class="dim">├─ </span><b>agent/</b></span><span class="d">실시간 면접 에이전트 (외부 호출 · LiveKit I/O)</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>interview/</span><span class="d"></span></div>
+      <div class="r ai"><span class="p"><span class="dim">│  ├─ </span><b>realtime/</b></span><span class="d">에이전트용 순수 판단 로직 (답변 끝 · 반응)</span></div>
+      <div class="r be"><span class="p"><span class="dim">│  ├─ </span><b>plan/</b></span><span class="d">질문 생성</span></div>
+      <div class="r be"><span class="p"><span class="dim">│  ├─ </span><b>scoring/</b></span><span class="d">답변 채점</span></div>
+      <div class="r be"><span class="p"><span class="dim">│  └─ </span><b>result/</b></span><span class="d">피드백 · 점수 · 다시보기 타임라인</span></div>
+      <div class="r be"><span class="p"><span class="dim">├─ </span><b>recording/</b></span><span class="d">녹화 합치기 (ffmpeg)</span></div>
+      <div class="r be"><span class="p"><span class="dim">├─ </span><b>worker/</b></span><span class="d">큐 작업자 (수신 · 분배 · 실패 처리)</span></div>
+      <div class="r"><span class="p"><span class="dim">└─ </span>common/</span><span class="d">공용: GMS · Redis · 결과 전송 · 버전</span></div>
+      <div class="r" style="margin-top: 6px;"><span class="p">ai/eval/golden/</span><span class="d">채점 품질 골든셋 (150문항, 사람 라벨)</span></div>
+      <div class="r"><span class="p">ai/tests/</span><span class="d">app/과 같은 구조의 테스트</span></div>
+    </div>
+    <div class="bounds">
+      <div class="bound">
+        <h5 style="color: var(--ai);">에이전트 프로세스</h5>
+        <span class="mono">app.agent<br>app.interview.realtime</span>
+        <div class="cmd">python -m app.agent.main start</div>
+      </div>
+      <div class="bound w">
+        <h5 style="color: var(--be);">작업자 프로세스</h5>
+        <span class="mono">app.worker<br>interview.plan · scoring · result<br>app.recording</span>
+        <div class="cmd">python -m app.worker</div>
+      </div>
+      <div class="shared">공유 코드: <b>app.common</b>, <b>app.interview.speech</b></div>
+      <div class="rule" style="grid-column: 1 / -1;"><p>단일 이미지, 실행 명령만 달리해 컨테이너 5개로 실행: <code>ai</code> · <code>ai-agent</code> · <code>ai-analysis</code> · <code>ai-plan</code> · <code>ai-recording</code></p></div>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 10. AI 핵심 파일 — 실시간 -->
+<section class="slide ai-scope">
+  <div class="head">
+    <span class="chip ai">AI</span>
+    <h2>AI 핵심 파일 ① 실시간 에이전트</h2>
+  </div>
+  <div class="cards">
+    <div class="card">
+      <div class="fn">agent/main.py</div>
+      <div class="role">에이전트 진입점 <span class="lines">607줄</span></div>
+      <ul>
+        <li>배정 정보 검증 후 STT · TTS · 반응 · 꼬리질문 모듈 조립</li>
+        <li>마이크 음성 16kHz · 100ms 단위 수신</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">agent/interview.py</div>
+      <div class="role">면접 진행 루프 <span class="lines">669줄</span></div>
+      <ul>
+        <li>질문 → 발화 → 답변 수신 → 답변 전달 5회 반복</li>
+        <li>답변 수신 중 다음 질문 음성 사전 합성</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">agent/stt.py</div>
+      <div class="role">Soniox 실시간 STT <span class="lines">581줄</span></div>
+      <ul>
+        <li>연결 끊김 시 최대 3회 재연결</li>
+        <li>인식 누락 구간은 <code>sttGaps</code>로 기록, 채점 감점 제외</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">agent/reaction.py · agent/jev.py</div>
+      <div class="role">답변 중 반응 <span class="lines">287 · 109줄</span></div>
+      <ul>
+        <li>문장 종료 시 Jev에 반응 판단 요청 (0.8초 상한)</li>
+        <li>지연된 판단은 폐기, 끄덕임 · 갸웃 RPC 전송</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">interview/realtime/answer_end.py</div>
+      <div class="role">답변 종료 판정 <span class="lines">342줄</span></div>
+      <ul>
+        <li>7초 침묵 시 자동 제출, 60초 무발화 알림, 3분 상한</li>
+        <li>시각을 인자로 받는 상태 기계 → 타이머 없이 테스트</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">agent/followup.py</div>
+      <div class="role">꼬리질문 생성 <span class="lines">84줄</span></div>
+      <ul>
+        <li>1번 답변 후 2번, 3번 답변 후 4 · 5번 생성</li>
+        <li>비동기 생성, 4초 초과 시 예비 질문 사용</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 11. AI 핵심 파일 — 작업자 -->
+<section class="slide ai-scope">
+  <div class="head">
+    <span class="chip ai">AI</span>
+    <h2>AI 핵심 파일 ② 큐 작업자</h2>
+  </div>
+  <div class="cards">
+    <div class="card">
+      <div class="fn">worker/main.py · queue.py · dispatch.py</div>
+      <div class="role">작업 수신 · 분배 <span class="lines">189 · 185 · 96줄</span></div>
+      <ul>
+        <li>BLMOVE로 수신, 완료 후 삭제, 재시작 시 미완료 작업 복구</li>
+        <li>형식 오류 작업은 즉시 실패 결과 전송</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">interview/plan/generate.py</div>
+      <div class="role">질문 생성 <span class="lines">124줄</span></div>
+      <ul>
+        <li>자기소개서 → 주장 추출 → 근거 확인 → 질문 5개 + 채점 기준</li>
+        <li>원문에 없는 수치를 포함한 주장 제거 (<code>grounding.py</code>)</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">interview/scoring/judge.py · score.py</div>
+      <div class="role">답변 채점 <span class="lines">145 · 26줄</span></div>
+      <ul>
+        <li>직무 적합 · 자소서 · 논리 · 전달 4개 기준 3단계 판정</li>
+        <li>단계별 50 / 70 / 90점 환산</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">interview/result/job.py · timeline.py</div>
+      <div class="role">피드백 · 다시보기 <span class="lines">371 · 377줄</span></div>
+      <ul>
+        <li>면접관 관점 총평 · 잘한 점 · 고칠 점 생성</li>
+        <li>1초 단위 지표 곡선(인상 · 긴 멈춤 · 말끝 흐림 · 군말)의 저점을 다시보기 체크포인트로 선정</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">recording/merge.py · egress.py</div>
+      <div class="role">녹화 병합 <span class="lines">449 · 151줄</span></div>
+      <ul>
+        <li>LiveKit에서 트랙별 녹화 시작 시각 조회 후 정렬</li>
+        <li>ffmpeg로 영상 · 음성을 mp4 하나로 병합 후 S3 업로드</li>
+      </ul>
+    </div>
+    <div class="card">
+      <div class="fn">common/gms.py</div>
+      <div class="role">LLM 호출 래퍼 <span class="lines">271줄</span></div>
+      <ul>
+        <li>LLM 응답 JSON 형식 고정, 429 · 5xx 시 1 · 2 · 4초 재시도</li>
+        <li>BE 마감 시각 초과 작업은 호출 전 중단</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- AI 핵심 코드 -->
+<section class="slide ai-scope">
+  <div class="head">
+    <span class="chip ai">AI</span>
+    <h2>AI 핵심 코드</h2>
+  </div>
+  <div class="two code-page">
+    <div class="code-pop code-panel" data-src="main-ai"></div>
+    <div class="rules">
+      <div class="rule"><h4><span class="n">01</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">02</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+      <div class="rule"><h4><span class="n">03</span>설명 제목</h4><p>설명 내용 (작성 예정)</p></div>
+    </div>
+  </div>
+<script type="text/x-code" id="main-ai" data-path="ai/app/interview/realtime/answer_end.py" data-note="후보 · 작성 예정">
+1|# 핵심 코드 발췌 자리
+2|# 형식: 줄번호|원문, 강조할 줄은 앞에 !, 생략 구간은 … 한 줄
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 12. Infra 구조 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip infra">Infra · deploy/ · .gitlab-ci.yml</span>
+    <h2>Infra 폴더 구조 및 서버 배치</h2>
+    <p class="lead">AWS EC2 · Auto Scaling Group · S3 · LiveKit 셀프 호스팅 · Docker Compose · Nginx · Tailscale · GitLab CI · Prometheus · Grafana · Loki</p>
+  </div>
+  <div class="two" style="grid-template-columns: 1fr 1.05fr;">
+    <div class="tree" style="--tw: 190px;">
+      <div class="r"><span class="p">deploy/</span><span class="d"></span></div>
+      <div class="r infra"><span class="p"><span class="dim">├─ </span><b>prod/</b></span><span class="d">운영 메인 EC2 전체 구성</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>compose.yml</span><span class="d">컨테이너 22개</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>nginx.conf</span><span class="d">443 입구 · 라우팅</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>deploy.sh</span><span class="d">운영 배포 스크립트</span></div>
+      <div class="r"><span class="p"><span class="dim">│  └─ </span>compose.asg.yml</span><span class="d">ASG 전환용 덮어쓰기</span></div>
+      <div class="r infra"><span class="p"><span class="dim">├─ </span><b>asg/</b></span><span class="d">에이전트 · 녹화 ASG 실행 키트</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>bootstrap.sh</span><span class="d">인스턴스 부팅(user data)</span></div>
+      <div class="r"><span class="p"><span class="dim">│  ├─ </span>watcher.sh</span><span class="d">축소 보호 · drain</span></div>
+      <div class="r"><span class="p"><span class="dim">│  └─ </span>iam/</span><span class="d">최소 권한 정책 3개</span></div>
+      <div class="r"><span class="p"><span class="dim">├─ </span>dev/</span><span class="d">미니PC 개발 서버 · 모니터링</span></div>
+      <div class="r"><span class="p"><span class="dim">└─ </span>mock/</span><span class="d">목 서버 배포</span></div>
+      <div class="r" style="margin-top: 6px;"><span class="p">.gitlab-ci.yml</span><span class="d">convention → build → test → sonar → deploy</span></div>
+    </div>
+    <div style="display:flex; flex-direction:column; gap: 12px;">
+      <div class="infra-map">
+        <div class="host">
+          <h5>메인 EC2 · t3.xlarge</h5>
+          <div class="cs">
+            <span class="c in">nginx</span><span class="c fe">fe</span><span class="c fe">admin</span><span class="c be">be</span>
+            <span class="c ai">ai</span><span class="c ai">ai-analysis</span><span class="c ai">ai-plan</span><span class="c ai">ai-recording</span>
+            <span class="c">postgres</span><span class="c">redis</span><span class="c in">livekit</span>
+            <span class="c k">모니터링 9개</span>
+          </div>
+        </div>
+        <div class="link"><span class="ln">⇄</span>Tailscale</div>
+        <div class="asgs">
+          <div class="host"><h5>에이전트 ASG</h5><div class="cs"><span class="c ai">ai-agent</span></div><div style="font-size:12.5px; color:var(--text-3); margin-top:6px;">t3.small 1~5대</div></div>
+          <div class="host"><h5>Egress ASG</h5><div class="cs"><span class="c in">egress (녹화)</span></div><div style="font-size:12.5px; color:var(--text-3); margin-top:6px;">t3.medium 1~2대</div></div>
+        </div>
+      </div>
+      <div class="rule"><h4><span class="n">01</span>에이전트 · Egress ASG 분리</h4><p>부하 테스트 기준 CPU 사용량 최상위인 에이전트 · 녹화를 ASG로 이전 → 동시 면접 5건 기준 메인 CPU 44% → 24%, <code>AGENT_ASG_ENABLED</code> 변수로 전환 · 복구</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 13. Infra 핵심 파일 -->
+<section class="slide infra-scope">
+  <div class="head">
+    <span class="chip infra">Infra</span>
+    <h2>Infra 핵심 파일</h2>
+  </div>
+  <div class="cards">
+    <div class="card" data-code="code-compose" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">deploy/prod/compose.yml</div>
+      <div class="role">운영 컨테이너 구성</div>
+      <ul>
+        <li>4코어 서버 1대에 컨테이너 22개, 컨테이너별 메모리 상한</li>
+        <li>외부 공개 포트는 Nginx · LiveKit만</li>
+      </ul>
+    </div>
+    <div class="card" data-code="code-nginx" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">deploy/prod/nginx.conf</div>
+      <div class="role">443 단일 진입점</div>
+      <ul>
+        <li>SNI 기준 분기: 웹 · rtc · grafana는 HTTPS, turn은 TLS 패스스루로 LiveKit TURN 연결</li>
+        <li>443만 허용되는 네트워크 대응, IP별 요청 제한</li>
+      </ul>
+    </div>
+    <div class="card" data-code="code-deploy" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">deploy/prod/deploy.sh</div>
+      <div class="role">운영 배포</div>
+      <ul>
+        <li>설정 해시 비교로 변경된 서비스만 재생성 → 진행 중 면접 보호</li>
+        <li>배포 후 내부 · 외부 · TURN 접속 및 재시작 여부 검증</li>
+      </ul>
+    </div>
+    <div class="card" data-code="code-bootstrap" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">deploy/asg/bootstrap.sh</div>
+      <div class="role">ASG 인스턴스 부팅</div>
+      <ul>
+        <li>Docker · Tailscale 설치, 비밀값은 SSM에서 조회</li>
+        <li>부팅 실패 시 Unhealthy 자가 보고 → 인스턴스 교체</li>
+      </ul>
+    </div>
+    <div class="card" data-code="code-watcher" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">deploy/asg/watcher.sh</div>
+      <div class="role">축소 보호 · drain</div>
+      <ul>
+        <li>면접 진행 중인 인스턴스는 축소 보호</li>
+        <li>종료 신호 수신 시 진행 중 면접 종료까지 최대 3900초 대기</li>
+      </ul>
+    </div>
+    <div class="card" data-code="code-ci" tabindex="0">
+      <span class="code-hint">&lt;/&gt;</span>
+      <div class="fn">.gitlab-ci.yml</div>
+      <div class="role">CI/CD <span class="lines">1300줄</span></div>
+      <ul>
+        <li>경로 규칙으로 변경된 파트만 빌드 · 테스트 · Pact · Sonar</li>
+        <li>master 병합 → 이미지 push → 수동 승인(▶) 후 운영 배포</li>
+      </ul>
+    </div>
+  </div>
+
+<!-- 카드 호버 코드 (원본 발췌. 형식: [!]줄번호|원문, …는 생략, !는 강조 줄) -->
+<script type="text/x-code" id="code-compose" data-path="deploy/prod/compose.yml" data-note="컨테이너별 메모리 상한 · 외부 공개 포트">
+136|  a301-prod-be:
+…
+!195|    mem_limit: 1280m
+…
+327|  a301-prod-nginx:
+…
+340|    ports:
+!341|      - "443:443/tcp"     # 웹 HTTPS + TURN/TLS(SNI로 나눔)
+…
+367|  a301-prod-livekit:
+…
+387|    ports:
+!388|      - "7881:7881/tcp"   # 미디어 예비 경로(UDP가 막힌 네트워크)
+!389|      - "7882:7882/udp"   # 미디어(단일 포트 모드)
+!390|      - "3478:3478/udp"   # TURN/UDP
+</script>
+<script type="text/x-code" id="code-nginx" data-path="deploy/prod/nginx.conf" data-note="SNI 분기 · IP별 요청 제한">
+!44|    map $ssl_preread_server_name $tls_route {
+45|        hangguet.co.kr          127.0.0.1:8443;
+46|        rtc.hangguet.co.kr      127.0.0.1:8443;
+47|        grafana.hangguet.co.kr  127.0.0.1:8443;
+!48|        default                 127.0.0.1:10443;
+49|    }
+…
+59|        listen 443;
+!60|        limit_conn stream_conn 1000;
+!61|        ssl_preread on;
+62|        proxy_protocol on;
+63|        proxy_pass $tls_route;
+</script>
+<script type="text/x-code" id="code-deploy" data-path="deploy/prod/deploy.sh" data-note="설정 해시 · 배포 후 TURN 검증">
+66|# 해시를 라벨로 붙이면 바뀐 서비스만 up -d가 다시 만든다(LiveKit을 매번 다시 띄우면 진행 중인 면접이 끊기기 때문).
+!69|declare -A CONFIG_HASH_FILE=(
+70|  [NGINX]=nginx.conf
+71|  [LIVEKIT]=livekit.yaml
+…
+!79|  (cd "$SRC_DIR" && find "$1" -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+…
+!88|  export "A301_${name}_CONFIG_HASH=${value}"
+…
+143|"${COMPOSE[@]}" up -d --remove-orphans
+…
+!278|turn_subject="$(openssl s_client -connect 127.0.0.1:443 -servername turn.hangguet.co.kr </dev/null 2>/dev/null | openssl x509 -noout -subject 2>/dev/null || true)"
+</script>
+<script type="text/x-code" id="code-bootstrap" data-path="deploy/asg/bootstrap.sh" data-note="부팅 실패 자가 보고 · SSM 조회 · Tailscale 가입">
+!23|report_boot_failure() {
+…
+!30|  aws autoscaling set-instance-health --region "$REGION" --instance-id "$id" --health-status Unhealthy \
+31|    --no-should-respect-grace-period ||
+…
+!34|trap report_boot_failure EXIT
+…
+65|ssm_get() {
+!66|  aws ssm get-parameter --region "$REGION" --name "${PREFIX}/$1" --with-decryption \
+67|    --query Parameter.Value --output text
+68|}
+…
+!97|  tailscale up --auth-key="${TS_KEY}?ephemeral=true&preauthorized=true" \
+98|    --advertise-tags="$TS_TAG" --hostname="a301-${A301_ENV}-${ROLE}-${INSTANCE_ID}"
+</script>
+<script type="text/x-code" id="code-watcher" data-path="deploy/asg/watcher.sh" data-note="drain · 축소 보호">
+79|drain() {
+80|  log "종료 신호(Terminated): ${CONTAINER}를 멈춘다. 진행 중 작업이 끝날 때까지 최대 ${DRAIN_SECONDS}초"
+!81|  docker stop --time "$DRAIN_SECONDS" "$CONTAINER" >/dev/null 2>&1 || true
+…
+!84|    asg complete-lifecycle-action --lifecycle-hook-name "$HOOK_NAME" --auto-scaling-group-name "$ASG_NAME" \
+85|      --instance-id "$INSTANCE_ID" --lifecycle-action-result CONTINUE \
+…
+!97|  if asg set-instance-protection --instance-ids "$INSTANCE_ID" --auto-scaling-group-name "$ASG_NAME" "$flag" >/dev/null; then
+…
+135|  if [ "$(imds autoscaling/target-lifecycle-state 2>/dev/null)" = "Terminated" ]; then
+136|    drain
+…
+!141|      if [ "$count" -gt 0 ]; then protect on; else protect off; fi
+</script>
+<script type="text/x-code" id="code-ci" data-path=".gitlab-ci.yml" data-note="경로 규칙 · 수동 운영 배포">
+162|.be-rules:
+…
+!167|    - changes:
+168|        - backend/**/*
+169|        - .gitlab-ci.yml
+…
+996|prod-deploy:
+…
+1005|    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $RELEASE_BRANCH'
+!1006|      when: manual
+…
+1013|    - bash deploy/prod/deploy.sh
+1014|    # 에이전트 ASG를 같은 버전으로(SSM 태그 + 인스턴스 새로 고침, 계획 7.1). AGENT_ASG_ENABLED가 true일 때만 돈다
+1015|    - bash deploy/asg/ci-agent-refresh.sh
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- Infra 핵심 코드 -->
+<section class="slide infra-scope">
+  <div class="head">
+    <span class="chip infra">Infra</span>
+    <h2>Infra 핵심 코드</h2>
+  </div>
+  <div class="two code-page">
+    <div class="code-pop code-panel" data-src="main-infra"></div>
+    <div class="rules">
+      <div class="rule"><h4><span class="n">01</span>진행 중 면접 축소 보호</h4><p>1분 주기(<code>CHECK_EVERY</code> 4 × 15초)로 진행 중 면접 수 확인 → 1건 이상이면 <code>--protected-from-scale-in</code>, 0건이면 해제, 상태가 바뀔 때만 API 호출</p></div>
+      <div class="rule"><h4><span class="n">02</span>종료 감지 · drain</h4><p>15초 주기로 IMDS <code>target-lifecycle-state</code> 확인 → <code>Terminated</code>면 <code>docker stop --time 3900</code>, 진행 중 면접 종료까지 대기</p></div>
+      <div class="rule"><h4><span class="n">03</span>수명 주기 훅 완료</h4><p>컨테이너 종료 후 <code>complete-lifecycle-action CONTINUE</code> → ASG 종료 진행, 훅 제한 시간 3900초(그룹 면접 약 60분 포함)</p></div>
+    </div>
+  </div>
+<script type="text/x-code" id="main-infra" data-path="deploy/asg/watcher.sh" data-note="축소 보호 · drain">
+18|TICK=15
+19|CHECK_EVERY=4
+…
+79|drain() {
+80|  log "종료 신호(Terminated): ${CONTAINER}를 멈춘다. 진행 중 작업이 끝날 때까지 최대 ${DRAIN_SECONDS}초"
+!81|  docker stop --time "$DRAIN_SECONDS" "$CONTAINER" >/dev/null 2>&1 || true
+>2|SIGTERM으로 컨테이너 종료 요청 → 새 면접은 받지 않고 진행 중 면접 · 녹화를 마친 뒤 종료, 최대 3900초(DRAIN_SECONDS) 대기
+…
+!84|    asg complete-lifecycle-action --lifecycle-hook-name "$HOOK_NAME" --auto-scaling-group-name "$ASG_NAME" \
+>3|컨테이너 종료 후 수명 주기 훅 완료(CONTINUE) → ASG가 인스턴스 종료 진행, 호출 실패 시에도 훅 제한 시간이 지나면 종료
+85|      --instance-id "$INSTANCE_ID" --lifecycle-action-result CONTINUE \
+…
+92|protect() {
+…
+96|  if [ "$want" = on ]; then flag=--protected-from-scale-in; else flag=--no-protected-from-scale-in; fi
+!97|  if asg set-instance-protection --instance-ids "$INSTANCE_ID" --auto-scaling-group-name "$ASG_NAME" "$flag" >/dev/null; then
+>1|ASG 축소 보호 설정 · 해제 → 보호 중인 인스턴스는 축소 대상에서 제외, 이전 상태와 같으면 호출 생략
+…
+134|while true; do
+!135|  if [ "$(imds autoscaling/target-lifecycle-state 2>/dev/null)" = "Terminated" ]; then
+>2|15초마다 IMDS로 인스턴스 수명 주기 상태 조회 → ASG가 이 인스턴스 종료를 정하면 Terminated 반환 → drain 실행
+136|    drain
+137|  fi
+138|  if [ $((n % CHECK_EVERY)) -eq 0 ]; then
+139|    count=$(active_count)
+140|    if [ "$count" != unknown ]; then
+!141|      if [ "$count" -gt 0 ]; then protect on; else protect off; fi
+>1|1분마다 진행 중 면접 수(a301_agent_active_interviews) 확인 → 1건 이상이면 보호 on, 0건이면 off, 지표 조회 실패 시 그대로 유지
+142|    fi
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 14. 보조 폴더 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip etc">기타</span>
+    <h2>보조 폴더</h2>
+  </div>
+  <div class="etc-grid">
+    <div class="etc">
+      <div class="fn">admin/</div>
+      <div class="stack">React 19 · Vite · TypeScript</div>
+      <ul>
+        <li>관리자 로그인, 핵심 지표 홈 · 일별 추이</li>
+        <li>공지 · 문의 답변 · 스트릭 유지권 배포</li>
+      </ul>
+    </div>
+    <div class="etc">
+      <div class="fn">mock/</div>
+      <div class="stack">Spring Boot · springdoc</div>
+      <ul>
+        <li>DB 없이 Swagger 예시 응답을 반환하는 목 API 서버</li>
+        <li>BE 구현 전 FE 개발용</li>
+      </ul>
+    </div>
+    <div class="etc">
+      <div class="fn">company-pipeline/</div>
+      <div class="stack">Airflow 3 · MinIO · Python (MVP 범위 밖)</div>
+      <ul>
+        <li>공시 · 뉴스 → LLM 요약 → 인용 원문 검증 → S3 업로드</li>
+        <li>BE가 1시간 주기로 회사 카드 적재</li>
+      </ul>
+    </div>
+    <div class="etc">
+      <div class="fn">shared/company_taxonomy</div>
+      <div class="stack">Python 패키지</div>
+      <ul>
+        <li>인재상 기준 12개 · NCS 정보기술 세분류 72개</li>
+        <li>AI · 파이프라인 공용 목록</li>
+      </ul>
+    </div>
+    <div class="etc">
+      <div class="fn">loadtest/</div>
+      <div class="stack">k6 · k6 browser · Playwright</div>
+      <ul>
+        <li>시나리오 S0~S6: 화면 · 로그인 · 질문 생성 · 동시 화상 면접</li>
+        <li>측정 결과로 ASG 분리 · 녹화 설정 결정</li>
+      </ul>
+    </div>
+    <div class="etc">
+      <div class="fn">docs/ · exec/</div>
+      <div class="stack">Markdown</div>
+      <ul>
+        <li>API · AI 명세, BE 설계, 그룹 면접 설계, 계약 테스트 가이드</li>
+        <li>빌드 · 배포 매뉴얼, 외부 서비스 목록</li>
+      </ul>
+    </div>
+  </div>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 핵심 기능 흐름 ①: 질문 생성 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">핵심 기능 흐름 ①</span>
+    <h2>질문 생성 흐름</h2>
+  </div>
+  <div class="fd" data-flow="flow-plan"></div>
+  <ol class="fd-steps" data-flow-steps="flow-plan"></ol>
+<script type="application/json" id="flow-plan">
+{
+  "h": 290,
+  "nodes": [
+    { "id": "u",   "part": "user", "title": "브라우저",   "sub": "면접 방식 선택 화면", "x": 100,  "y": 50 },
+    { "id": "fe",  "part": "fe",   "title": "frontend",   "sub": "lib/interview/actions.ts", "x": 340, "y": 50 },
+    { "id": "be",  "part": "be",   "title": "backend",    "sub": "InterviewSessionService\nAiResultService", "x": 600, "y": 50 },
+    { "id": "rd",  "part": "data", "title": "Redis",      "sub": "ai:jobs:plan · ai:results", "x": 860, "y": 50 },
+    { "id": "wk",  "part": "ai",   "title": "ai/app/worker", "sub": "interview/plan/generate.py", "x": 1052, "y": 240 },
+    { "id": "pg",  "part": "data", "title": "PostgreSQL", "sub": "ai_job_outbox · interview_plans", "x": 560, "y": 240 },
+    { "id": "gms", "part": "ext",  "title": "GMS (LLM)",  "sub": "주장 추출 · 질문 생성", "x": 800, "y": 240 }
+  ],
+  "edges": [
+    { "n": 1, "from": "u",  "to": "fe" },
+    { "n": 2, "from": "fe", "to": "be", "c": -22 },
+    { "n": 3, "from": "be", "to": "pg" },
+    { "n": 4, "from": "be", "to": "rd", "c": -22 },
+    { "n": 5, "from": "rd", "to": "wk", "c": -22 },
+    { "n": 6, "from": "wk", "to": "gms", "both": true },
+    { "n": 7, "from": "wk", "to": "rd", "c": -22 },
+    { "n": 8, "from": "rd", "to": "be", "c": -22 },
+    { "n": 9, "from": "fe", "to": "be", "c": 22, "dashed": true }
+  ],
+  "steps": [
+    "<b>브라우저 → FE</b> 지원서 · 면접관 · 방식 선택 후 면접 만들기",
+    "<b>FE → BE</b> <code>createSession</code>이 5.1 호출 (멱등 키)",
+    "<b>BE → PostgreSQL</b> 세션 + PLAN 작업을 같은 트랜잭션으로 저장 (Outbox)",
+    "<b>BE → Redis</b> 커밋 직후 <code>ai:jobs:plan</code>에 발행",
+    "<b>Redis → AI</b> 작업자가 BLMOVE로 수신",
+    "<b>AI ⇄ GMS</b> 주장 추출 → 근거 확인 → 질문 5개 + 채점 기준",
+    "<b>AI → Redis</b> <code>ai:results</code>에 <code>plan.completed</code> 전송",
+    "<b>Redis → BE</b> <code>AiResultService</code>가 질문 저장, 준비 완료",
+    "<b>FE → BE</b> 2초 주기 5.2 조회로 준비 완료 확인"
+  ]
+}
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 핵심 기능 흐름 ②: 면접 시작 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">핵심 기능 흐름 ②</span>
+    <h2>면접 시작 흐름</h2>
+  </div>
+  <div class="fd" data-flow="flow-start"></div>
+  <ol class="fd-steps" data-flow-steps="flow-start"></ol>
+<script type="application/json" id="flow-start">
+{
+  "h": 290,
+  "nodes": [
+    { "id": "u",  "part": "user",  "title": "브라우저",  "sub": "장치 점검 화면", "x": 100, "y": 50 },
+    { "id": "fe", "part": "fe",    "title": "frontend",  "sub": "actions.ts · use-interview-room.ts", "x": 360, "y": 50 },
+    { "id": "be", "part": "be",    "title": "backend",   "sub": "InterviewSessionService\nLiveKitInterviewRoom", "x": 640, "y": 50 },
+    { "id": "pg", "part": "data",  "title": "PostgreSQL", "sub": "세션 행 잠금 · IN_PROGRESS", "x": 940, "y": 50 },
+    { "id": "lk", "part": "infra", "title": "LiveKit",   "sub": "면접방 · 트랙 자동 녹화", "x": 640, "y": 240 },
+    { "id": "ag", "part": "ai",    "title": "ai/app/agent", "sub": "agent/main.py", "x": 940, "y": 240 }
+  ],
+  "edges": [
+    { "n": 1, "from": "u",  "to": "fe" },
+    { "n": 2, "from": "fe", "to": "be", "c": -22 },
+    { "n": 3, "from": "be", "to": "pg" },
+    { "n": 4, "from": "be", "to": "lk" },
+    { "n": 5, "from": "lk", "to": "ag" },
+    { "n": 6, "from": "be", "to": "fe", "c": -22 },
+    { "n": 7, "from": "u",  "to": "lk", "both": true }
+  ],
+  "steps": [
+    "<b>브라우저 → FE</b> 장치 점검 통과 후 [면접 시작]",
+    "<b>FE → BE</b> <code>startSession</code>이 5.4 호출 (멱등 키)",
+    "<b>BE → PostgreSQL</b> 세션 행 잠금, 화상 동시 진행 상한 확인 후 IN_PROGRESS",
+    "<b>BE → LiveKit</b> 방 생성 + 트랙 자동 녹화(Egress) 설정",
+    "<b>LiveKit → AI</b> <code>a301-interviewer</code> 에이전트 배정",
+    "<b>BE → FE</b> LiveKit 입장 토큰 반환 (재접속은 5.14)",
+    "<b>브라우저 ⇄ LiveKit</b> <code>use-interview-room.ts</code>가 방 접속, 마이크 · 카메라 송출"
+  ]
+}
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 핵심 기능 흐름 ③: 실시간 질문 · 답변 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">핵심 기능 흐름 ③</span>
+    <h2>실시간 질문 · 답변 흐름</h2>
+  </div>
+  <div class="fd" data-flow="flow-live"></div>
+  <ol class="fd-steps" data-flow-steps="flow-live"></ol>
+<script type="application/json" id="flow-live">
+{
+  "h": 300,
+  "nodes": [
+    { "id": "u",   "part": "user",  "title": "브라우저", "sub": "use-interview-room.ts · 3D 면접관", "x": 110, "y": 150 },
+    { "id": "lk",  "part": "infra", "title": "LiveKit",  "sub": "실시간 면접방", "x": 380, "y": 150 },
+    { "id": "ag",  "part": "ai",    "title": "ai/app/agent", "sub": "agent/interview.py", "x": 660, "y": 150 },
+    { "id": "tts", "part": "ext",   "title": "ElevenLabs", "sub": "질문 음성 합성", "x": 660, "y": 40 },
+    { "id": "stt", "part": "ext",   "title": "Soniox",   "sub": "실시간 STT", "x": 960, "y": 40 },
+    { "id": "jev", "part": "ext",   "title": "Jev",      "sub": "답변 중 반응 판단", "x": 960, "y": 150 },
+    { "id": "gms", "part": "ext",   "title": "GMS (LLM)", "sub": "꼬리질문 생성", "x": 960, "y": 260 },
+    { "id": "rd",  "part": "data",  "title": "Redis",    "sub": "ai:results → backend", "x": 660, "y": 260 }
+  ],
+  "edges": [
+    { "n": 1, "from": "ag", "to": "tts", "both": true },
+    { "n": 2, "from": "ag", "to": "lk", "c": -22 },
+    { "n": 3, "from": "lk", "to": "u",  "c": -22 },
+    { "n": 4, "from": "u",  "to": "lk", "c": -22 },
+    { "n": 5, "from": "lk", "to": "ag", "c": -22 },
+    { "n": 6, "from": "ag", "to": "stt", "both": true },
+    { "n": 7, "from": "ag", "to": "jev", "both": true },
+    { "n": 8, "from": "ag", "to": "gms", "both": true },
+    { "n": 9, "from": "ag", "to": "rd" }
+  ],
+  "steps": [
+    "<b>AI ⇄ ElevenLabs</b> 질문 음성 합성 (다음 질문은 답변 중 미리 합성)",
+    "<b>AI → LiveKit</b> 질문 음성 송출 + <code>interview.question</code> RPC",
+    "<b>LiveKit → 브라우저</b> 질문 재생, 3D 면접관 립싱크",
+    "<b>브라우저 → LiveKit</b> 지원자 마이크 음성",
+    "<b>LiveKit → AI</b> 음성 수신 (16kHz · 100ms 단위)",
+    "<b>AI ⇄ Soniox</b> 실시간 STT, 끊기면 최대 3회 재연결",
+    "<b>AI ⇄ Jev</b> 문장 끝마다 반응 판단 → <code>interview.reaction</code> RPC로 끄덕임 · 갸웃",
+    "<b>AI ⇄ GMS</b> 답변 종료(7초 침묵) 후 꼬리질문 생성, 4초 초과 시 예비 질문",
+    "<b>AI → Redis</b> <code>answer.completed</code> 전송 → BE가 답변 저장 · 채점 요청"
+  ]
+}
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 핵심 기능 흐름 ④: 채점 · 결과 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">핵심 기능 흐름 ④</span>
+    <h2>채점 · 결과 생성 흐름</h2>
+  </div>
+  <div class="fd" data-flow="flow-result"></div>
+  <ol class="fd-steps" data-flow-steps="flow-result"></ol>
+<script type="application/json" id="flow-result">
+{
+  "h": 290,
+  "nodes": [
+    { "id": "u",   "part": "user", "title": "브라우저",  "sub": "면접방 → 결과 화면", "x": 100, "y": 50 },
+    { "id": "fe",  "part": "fe",   "title": "frontend",  "sub": "actions.ts · result/queries.ts", "x": 338, "y": 50 },
+    { "id": "be",  "part": "be",   "title": "backend",   "sub": "SessionEnder\nAiResultService", "x": 570, "y": 50 },
+    { "id": "rd",  "part": "data", "title": "Redis",     "sub": "ai:jobs · ai:results", "x": 802, "y": 50 },
+    { "id": "pg",  "part": "data", "title": "PostgreSQL", "sub": "session_scores · answers", "x": 570, "y": 240 },
+    { "id": "wk",  "part": "ai",   "title": "ai/app/worker", "sub": "scoring/judge.py · result/job.py", "x": 802, "y": 240 },
+    { "id": "gms", "part": "ext",  "title": "GMS (LLM)", "sub": "채점 · 피드백 작성", "x": 1052, "y": 50 }
+  ],
+  "edges": [
+    { "n": 1, "from": "u",  "to": "fe" },
+    { "n": 2, "from": "fe", "to": "be", "c": -22 },
+    { "n": 3, "from": "be", "to": "rd", "c": -22 },
+    { "n": 4, "from": "rd", "to": "wk", "c": -22 },
+    { "n": 5, "from": "wk", "to": "gms", "both": true },
+    { "n": 6, "from": "wk", "to": "rd", "c": -22 },
+    { "n": 7, "from": "rd", "to": "be", "c": -22 },
+    { "n": 8, "from": "be", "to": "pg" },
+    { "n": 9, "from": "fe", "to": "be", "c": 22, "dashed": true }
+  ],
+  "steps": [
+    "<b>브라우저 → FE</b> 마지막 답변 제출 또는 [면접 종료]",
+    "<b>FE → BE</b> <code>endSession</code>이 5.8 호출, 시선 비율 함께 전송",
+    "<b>BE → Redis</b> <code>SessionEnder</code>가 EVALUATE 작업 발행 (Outbox)",
+    "<b>Redis → AI</b> 작업자가 EVALUATE 수신",
+    "<b>AI ⇄ GMS</b> 4개 기준 채점 · 피드백 · 다시보기 타임라인",
+    "<b>AI → Redis</b> <code>evaluation.progress</code> → <code>evaluation.completed</code>",
+    "<b>Redis → BE</b> <code>AiResultService</code>가 결과 수신",
+    "<b>BE → PostgreSQL</b> 점수 · 피드백 저장, 세션 COMPLETED",
+    "<b>FE → BE</b> 2초 주기 조회 → 완료되면 6.3 결과 화면"
+  ]
+}
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<!-- 핵심 기능 흐름 ⑤: 녹화 · 다시보기 -->
+<section class="slide">
+  <div class="head">
+    <span class="chip">핵심 기능 흐름 ⑤</span>
+    <h2>녹화 · 다시보기 흐름</h2>
+  </div>
+  <div class="fd" data-flow="flow-rec"></div>
+  <ol class="fd-steps" data-flow-steps="flow-rec"></ol>
+<script type="application/json" id="flow-rec">
+{
+  "h": 290,
+  "nodes": [
+    { "id": "u",  "part": "user",  "title": "브라우저", "sub": "카메라 · 마이크 / 다시보기", "x": 100, "y": 50 },
+    { "id": "lk", "part": "infra", "title": "LiveKit",  "sub": "면접방", "x": 360, "y": 50 },
+    { "id": "eg", "part": "infra", "title": "Egress",   "sub": "트랙별 녹화", "x": 620, "y": 50 },
+    { "id": "s3", "part": "infra", "title": "S3",       "sub": "recordings/raw · .mp4", "x": 1000, "y": 50 },
+    { "id": "be", "part": "be",    "title": "backend",  "sub": "SessionEnder · ResultService", "x": 360, "y": 240 },
+    { "id": "rd", "part": "data",  "title": "Redis",    "sub": "ai:jobs:recording · ai:results", "x": 620, "y": 240 },
+    { "id": "wk", "part": "ai",    "title": "ai/app/worker", "sub": "recording/merge.py", "x": 1000, "y": 240 }
+  ],
+  "edges": [
+    { "n": 1, "from": "u",  "to": "lk" },
+    { "n": 2, "from": "lk", "to": "eg" },
+    { "n": 3, "from": "eg", "to": "s3" },
+    { "n": 4, "from": "be", "to": "rd", "c": -22 },
+    { "n": 5, "from": "rd", "to": "wk", "c": -22 },
+    { "n": 6, "from": "wk", "to": "s3", "both": true },
+    { "n": 7, "from": "wk", "to": "rd", "c": -22 },
+    { "n": 8, "from": "rd", "to": "be", "c": -22 },
+    { "n": 9, "from": "u",  "to": "be", "dashed": true }
+  ],
+  "steps": [
+    "<b>브라우저 → LiveKit</b> 카메라(h264) · 마이크 송출",
+    "<b>LiveKit → Egress</b> 트랙별 자동 녹화",
+    "<b>Egress → S3</b> 트랙별 원본 업로드",
+    "<b>BE → Redis</b> 면접 종료 시 MERGE_RECORDING 발행",
+    "<b>Redis → AI</b> 녹화 전용 큐 <code>ai:jobs:recording</code> 수신",
+    "<b>AI ⇄ S3</b> 원본 다운로드 → 시작 시각 정렬 → ffmpeg 합치기 → mp4 업로드",
+    "<b>AI → Redis</b> <code>recording.merged</code> 전송",
+    "<b>Redis → BE</b> 녹화 상태 READY 저장",
+    "<b>브라우저 → BE</b> 6.4 다시보기 조회 → Presigned URL로 S3 영상 재생"
+  ]
+}
+</script>
+  <div class="foot"><span>한끗 · 코드 구조</span><span class="pg"></span></div>
+</section>
+
+<div class="progress" id="progress"></div>
+</div>
+</div>
+
+<div class="nav" aria-label="슬라이드 이동">
+  <button type="button" id="prev" aria-label="이전 슬라이드">‹</button>
+  <span class="count" id="count"></span>
+  <button type="button" id="next" aria-label="다음 슬라이드">›</button>
+  <button type="button" id="full" aria-label="전체 화면">⛶</button>
+</div>
+
+<script>
+(function () {
+  var stage = document.getElementById('stage');
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var count = document.getElementById('count');
+  var progress = document.getElementById('progress');
+  var total = slides.length;
+  var current = 0;
+
+  slides.forEach(function (s, i) {
+    var pg = s.querySelector('.pg');
+    if (pg) pg.textContent = (i + 1) + ' / ' + total;
+  });
+
+  function fit() {
+    var scale = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+    stage.style.transform = 'translate(-50%, -50%) scale(' + scale + ')';
+  }
+
+  function show(i) {
+    current = Math.max(0, Math.min(total - 1, i));
+    slides.forEach(function (s, k) { s.classList.toggle('active', k === current); });
+    count.textContent = (current + 1) + ' / ' + total;
+    progress.style.width = ((current + 1) / total * 100) + '%';
+    if (location.hash !== '#' + (current + 1)) history.replaceState(null, '', '#' + (current + 1));
+  }
+
+  function fromHash() {
+    var n = parseInt(location.hash.slice(1), 10);
+    return isNaN(n) ? 0 : n - 1;
+  }
+
+  function toggleFull() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+    } else {
+      document.exitFullscreen && document.exitFullscreen();
+    }
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    switch (e.key) {
+      case 'ArrowRight': case 'ArrowDown': case 'PageDown': case ' ': case 'Enter':
+        e.preventDefault(); show(current + 1); break;
+      case 'ArrowLeft': case 'ArrowUp': case 'PageUp': case 'Backspace':
+        e.preventDefault(); show(current - 1); break;
+      case 'Home': show(0); break;
+      case 'End': show(total - 1); break;
+      case 'f': case 'F': toggleFull(); break;
+    }
+  });
+
+  var touchX = null;
+  document.addEventListener('touchstart', function (e) { touchX = e.touches[0].clientX; }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (touchX === null) return;
+    var dx = e.changedTouches[0].clientX - touchX;
+    if (Math.abs(dx) > 50) show(current + (dx < 0 ? 1 : -1));
+    touchX = null;
+  });
+
+  document.getElementById('prev').addEventListener('click', function () { show(current - 1); });
+  document.getElementById('next').addEventListener('click', function () { show(current + 1); });
+  document.getElementById('full').addEventListener('click', toggleFull);
+  window.addEventListener('resize', fit);
+  window.addEventListener('hashchange', function () { show(fromHash()); });
+
+  // 카드 호버 코드 미리보기
+  function esc(t) {
+    return t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function paint(t) {
+    if (/^\s*(#|\/\/)/.test(t)) return '<span class="cm">' + esc(t) + '</span>';
+    var i = t.indexOf(' # ');
+    return i < 0 ? esc(t) : esc(t.slice(0, i)) + '<span class="cm">' + esc(t.slice(i)) + '</span>';
+  }
+  function codeHtml(src) {
+    // 줄 형식: [!]줄번호|원문, …(생략), >설명번호|말풍선 문구(바로 위 줄에 붙음)
+    var rows = [];
+    src.textContent.replace(/^\s*\n/, '').replace(/\s+$/, '').split('\n').forEach(function (l) {
+      if (l.trim() === '…') { rows.push({ gap: true }); return; }
+      if (l.charAt(0) === '>') {
+        var j = l.indexOf('|'), last = rows[rows.length - 1];
+        if (last) { last.rule = l.slice(1, j); last.tip = l.slice(j + 1); }
+        return;
+      }
+      var hl = l.charAt(0) === '!';
+      if (hl) l = l.slice(1);
+      var k = l.indexOf('|');
+      rows.push({ no: l.slice(0, k), tx: l.slice(k + 1), hl: hl });
+    });
+    var indents = rows.filter(function (r) { return !r.gap && r.tx.trim(); })
+      .map(function (r) { return r.tx.match(/^ */)[0].length; });
+    var cut = Math.min.apply(null, indents);
+    var body = rows.map(function (r) {
+      if (r.gap) return '<div class="row gap"><span class="no">⋮</span><span class="tx"></span></div>';
+      var tip = r.tip ? ' data-tip="' + esc(r.tip) + '" data-rule="' + esc(r.rule) + '"' : '';
+      return '<div class="row' + (r.hl ? ' hl' : '') + '"' + tip + '><span class="no">' + r.no + '</span><span class="tx">' + paint(r.tx.slice(cut)) + '</span></div>';
+    }).join('');
+    return '<div class="ch"><span class="path">' + esc(src.dataset.path) + '</span><span class="note">' + esc(src.dataset.note || '') + ' · 원본 줄 번호</span></div><div class="body">' + body + '</div>';
+  }
+  function openCode(card, pop) {
+    var src = document.getElementById(card.dataset.code);
+    if (!src) return;
+    pop.innerHTML = codeHtml(src);
+    // 왼쪽 · 오른쪽 열은 옆 두 열 위에, 가운데 열은 반대쪽 줄 위에 띄운다(가리키는 카드는 가리지 않음)
+    var cards = card.parentElement;
+    var col = Array.prototype.indexOf.call(cards.children, card) % 3;
+    var gridTop = cards.offsetTop, gridBottom = 720 - (cards.offsetTop + cards.offsetHeight);
+    pop.style.left = pop.style.right = pop.style.top = pop.style.bottom = '';
+    if (col === 0) {
+      pop.style.left = (card.offsetLeft + card.offsetWidth + 14) + 'px';
+      pop.style.right = '68px';
+      pop.style.top = gridTop + 'px';
+      pop.style.bottom = gridBottom + 'px';
+    } else if (col === 2) {
+      pop.style.left = '68px';
+      pop.style.right = (1280 - card.offsetLeft + 14) + 'px';
+      pop.style.top = gridTop + 'px';
+      pop.style.bottom = gridBottom + 'px';
+    } else if (card.offsetTop - gridTop < 10) {
+      pop.style.left = pop.style.right = '68px';
+      pop.style.top = (card.offsetTop + card.offsetHeight + 12) + 'px';
+      pop.style.bottom = '14px';
+    } else {
+      pop.style.left = pop.style.right = '68px';
+      pop.style.top = '24px';
+      pop.style.bottom = (720 - card.offsetTop + 12) + 'px';
+    }
+    pop.classList.add('show');
+    card.classList.add('open');
+    var body = pop.querySelector('.body');
+    var fs = 14;
+    body.style.setProperty('--code-fs', fs + 'px');
+    while (body.scrollHeight > body.clientHeight + 1 && fs > 10.5) {
+      fs -= 0.5;
+      body.style.setProperty('--code-fs', fs + 'px');
+    }
+  }
+  function closeCode(card, pop) {
+    pop.classList.remove('show');
+    card.classList.remove('open');
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.card[data-code]'), function (card) {
+    var slide = card.closest('.slide');
+    var pop = slide.querySelector('.code-pop');
+    if (!pop) {
+      pop = document.createElement('div');
+      pop.className = 'code-pop';
+      pop.setAttribute('aria-hidden', 'true');
+      slide.appendChild(pop);
+    }
+    card.addEventListener('mouseenter', function () { openCode(card, pop); });
+    card.addEventListener('mouseleave', function () { if (document.activeElement !== card) closeCode(card, pop); });
+    card.addEventListener('focus', function () { openCode(card, pop); });
+    card.addEventListener('blur', function () { closeCode(card, pop); });
+  });
+
+  // 핵심 코드 장의 고정 코드 패널
+  Array.prototype.forEach.call(document.querySelectorAll('.code-panel[data-src]'), function (panel) {
+    var src = document.getElementById(panel.dataset.src);
+    if (!src) return;
+    panel.innerHTML = codeHtml(src);
+    bindTips(panel);
+  });
+
+  // 핵심 줄 말풍선: 줄 설명 + 연결된 오른쪽 설명 상자 강조
+  function bindTips(panel) {
+    var slide = panel.closest('.slide');
+    var rules = slide.querySelectorAll('.rules .rule');
+    var tip = document.createElement('div');
+    tip.className = 'code-tip';
+    tip.setAttribute('role', 'tooltip');
+    slide.appendChild(tip);
+    Array.prototype.forEach.call(panel.querySelectorAll('.row[data-tip]'), function (row) {
+      var rule = rules[parseInt(row.dataset.rule, 10) - 1];
+      row.addEventListener('mouseenter', function () {
+        var head = rule ? rule.querySelector('h4').textContent.replace(/^(\d+)/, '$1 ') : '';
+        tip.innerHTML = (head ? '<b>' + esc(head) + '</b>' : '') + '<p>' + esc(row.dataset.tip) + '</p>';
+        tip.style.left = (panel.offsetLeft + 72) + 'px';
+        tip.style.width = Math.min(520, panel.offsetWidth - 96) + 'px';
+        tip.classList.add('show');
+        var below = row.offsetTop + row.offsetHeight + 8;
+        tip.style.top = (below + tip.offsetHeight > 700 ? row.offsetTop - tip.offsetHeight - 8 : below) + 'px';
+        row.classList.add('on');
+        if (rule) rule.classList.add('linked');
+      });
+      row.addEventListener('mouseleave', function () {
+        tip.classList.remove('show');
+        row.classList.remove('on');
+        if (rule) rule.classList.remove('linked');
+      });
+    });
+  }
+  // 핵심 기능 흐름도: JSON(상자 위치 · 화살표 · 단계)으로 그린다
+  var PART_TAG = { fe: 'FE', be: 'BE', ai: 'AI', infra: 'Infra', data: 'Data', ext: '외부 API', user: '사용자' };
+  function renderFlow(el) {
+    var spec = JSON.parse(document.getElementById(el.dataset.flow).textContent);
+    // 세로는 키워서 그린다(JSON 좌표 × SY + PAD)
+    var SY = 1.14, PAD = 8;
+    var NW = 184, NH = 86, HW = NW / 2 + 5, HH = NH / 2 + 5;
+    var nodes = {};
+    el.style.height = Math.round(spec.h * SY + PAD * 2) + 'px';
+    var html = '';
+    spec.nodes.forEach(function (src) {
+      var x = Math.min(Math.max(src.x, NW / 2 + 8), 1144 - NW / 2 - 8);
+      var n = { id: src.id, part: src.part, title: src.title, sub: src.sub, x: x, y: src.y * SY + PAD };
+      nodes[n.id] = n;
+      html += '<div class="fd-node p-' + n.part + '" style="left:' + (n.x - NW / 2) + 'px;top:' + (n.y - NH / 2) + 'px;width:' + NW + 'px;height:' + NH + 'px">' +
+        '<span class="tag">' + PART_TAG[n.part] + '</span><b>' + esc(n.title) + '</b><small>' + esc(n.sub || '') + '</small></div>';
+    });
+    function exit(n, px, py, qx, qy) {
+      var dx = qx - px, dy = qy - py, tx = Infinity, ty = Infinity;
+      if (dx > 0) tx = (n.x + HW - px) / dx; else if (dx < 0) tx = (n.x - HW - px) / dx;
+      if (dy > 0) ty = (n.y + HH - py) / dy; else if (dy < 0) ty = (n.y - HH - py) / dy;
+      var t = Math.min(tx, ty);
+      return [px + dx * t, py + dy * t];
+    }
+    var mid = 'fa-' + el.dataset.flow;
+    var svg = '<svg width="100%" height="100%" aria-hidden="true"><defs><marker id="' + mid + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9aa3ae"/></marker></defs>';
+    spec.edges.forEach(function (e) {
+      var a = nodes[e.from], b = nodes[e.to], off = e.c || 0;
+      var dx = b.x - a.x, dy = b.y - a.y, len = Math.sqrt(dx * dx + dy * dy) || 1;
+      var px = -dy / len, py = dx / len;
+      var s = exit(a, a.x + px * off * 0.6, a.y + py * off * 0.6, b.x + px * off * 0.6, b.y + py * off * 0.6);
+      var t = exit(b, b.x + px * off * 0.6, b.y + py * off * 0.6, a.x + px * off * 0.6, a.y + py * off * 0.6);
+      var cx = (s[0] + t[0]) / 2 + px * off * 0.8, cy = (s[1] + t[1]) / 2 + py * off * 0.8;
+      var mx = 0.25 * s[0] + 0.5 * cx + 0.25 * t[0], my = 0.25 * s[1] + 0.5 * cy + 0.25 * t[1];
+      svg += '<g class="fd-edge" data-n="' + e.n + '"><path d="M' + s[0].toFixed(1) + ',' + s[1].toFixed(1) + ' Q' + cx.toFixed(1) + ',' + cy.toFixed(1) + ' ' + t[0].toFixed(1) + ',' + t[1].toFixed(1) + '"' +
+        (e.dashed ? ' stroke-dasharray="6 5"' : '') + ' marker-end="url(#' + mid + ')"' + (e.both ? ' marker-start="url(#' + mid + ')"' : '') + '/>' +
+        '<circle cx="' + mx.toFixed(1) + '" cy="' + my.toFixed(1) + '" r="13"/><text x="' + mx.toFixed(1) + '" y="' + my.toFixed(1) + '">' + e.n + '</text></g>';
+    });
+    el.innerHTML = svg + '</svg>' + html;
+    var list = document.querySelector('[data-flow-steps="' + el.dataset.flow + '"]');
+    if (!list) return;
+    list.innerHTML = spec.steps.map(function (t) { return '<li><span>' + t + '</span></li>'; }).join('');
+    Array.prototype.forEach.call(list.children, function (li, i) {
+      var g = el.querySelector('.fd-edge[data-n="' + (i + 1) + '"]');
+      if (!g) return;
+      li.addEventListener('mouseenter', function () { li.classList.add('hot'); g.classList.add('hot'); });
+      li.addEventListener('mouseleave', function () { li.classList.remove('hot'); g.classList.remove('hot'); });
+      g.addEventListener('mouseenter', function () { li.classList.add('hot'); g.classList.add('hot'); });
+      g.addEventListener('mouseleave', function () { li.classList.remove('hot'); g.classList.remove('hot'); });
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('.fd[data-flow]'), renderFlow);
+
+  // 패널 높이를 넘으면 글자를 줄인다(장이 보일 때 측정)
+  function fitPanels(slide) {
+    Array.prototype.forEach.call(slide.querySelectorAll('.code-panel .body'), function (body) {
+      var fs = 15;
+      body.style.setProperty('--code-fs', fs + 'px');
+      while (body.scrollHeight > body.clientHeight + 1 && fs > 11) {
+        fs -= 0.5;
+        body.style.setProperty('--code-fs', fs + 'px');
+      }
+    });
+  }
+  var baseShow = show;
+  show = function (i) { baseShow(i); fitPanels(slides[current]); };
+
+  fit();
+  show(fromHash());
+})();
+</script>
+</body>
+</html>
