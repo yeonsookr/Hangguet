@@ -10,6 +10,7 @@ import { router } from "@/test/next-navigation";
 import type { GroupResponse, ParticipantResponse } from "@/types/api";
 
 import { GroupLobby, LOBBY_POLL_MS } from "./group-lobby";
+import { flushPromises } from "@/test/flush";
 
 // 경계 mock: 서버 액션(10.5 · 10.6 · 10.7 · 5.3) · 카메라 · 마이크 점검(useLobbyDevices: 테스트가 장치 상태를 정한다)
 // · 3D 모델 미리 받기 · 화면 이동 · 연출 · 멱등 키 난수
@@ -164,7 +165,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
       it("방장이 [면접 시작]을 누르면 그룹 면접 시작을 요청한다", async () => {
         render(<GroupLobby group={group()} planProgress={null} />);
 
-        await act(async () => fireEvent.click(button("면접 시작")));
+        fireEvent.click(button("면접 시작"));
+
+        await flushPromises();
 
         expect(startGroup).toHaveBeenCalledWith(7, "key-1");
       });
@@ -178,7 +181,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
           />,
         );
 
-        await act(async () => fireEvent.click(button("준비 완료")));
+        fireEvent.click(button("준비 완료"));
+
+        await flushPromises();
 
         expect(setGroupReady).toHaveBeenCalledWith(7, true);
       });
@@ -186,7 +191,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
       it("[나가기]를 누르면 그룹 나가기를 요청한다", async () => {
         render(<GroupLobby group={group()} planProgress={null} />);
 
-        await act(async () => fireEvent.click(button("나가기")));
+        fireEvent.click(button("나가기"));
+
+        await flushPromises();
 
         expect(leaveGroup).toHaveBeenCalledWith(7);
       });
@@ -196,7 +203,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
         vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
         render(<GroupLobby group={group()} planProgress={null} />);
 
-        await act(async () => fireEvent.click(button("초대 링크 복사")));
+        fireEvent.click(button("초대 링크 복사"));
+
+        await flushPromises();
 
         expect(writeText).toHaveBeenCalledWith(`${location.origin}/groups/invite/K7Q2ZP`);
       });
@@ -250,7 +259,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
         );
         expect(screen.getByText("면접 준비에 실패했어요")).toBeDefined();
 
-        await act(async () => fireEvent.click(button("다시 시도")));
+        fireEvent.click(button("다시 시도"));
+
+        await flushPromises();
 
         expect(retryPlan).toHaveBeenCalledWith(55);
       });
@@ -265,9 +276,12 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
           keySpent: true,
         });
         render(<GroupLobby group={group()} planProgress={null} />);
-        await act(async () => fireEvent.click(button("면접 시작")));
+        fireEvent.click(button("면접 시작"));
+        await flushPromises();
 
-        await act(async () => fireEvent.click(button("면접 시작")));
+        fireEvent.click(button("면접 시작"));
+
+        await flushPromises();
 
         expect(vi.mocked(startGroup).mock.calls.map(([, key]) => key)).toEqual(["key-1", "key-2"]);
       });
@@ -276,7 +290,9 @@ describe("GroupLobby · G01 그룹 면접 대기실", () => {
         vi.mocked(startGroup).mockResolvedValueOnce({ formError: "준비하지 않은 사람이 있어요." });
         render(<GroupLobby group={group()} planProgress={null} />);
 
-        await act(async () => fireEvent.click(button("면접 시작")));
+        fireEvent.click(button("면접 시작"));
+
+        await flushPromises();
 
         expect(screen.getByRole("alert").textContent).toBe("준비하지 않은 사람이 있어요.");
       });

@@ -309,7 +309,9 @@ describe("GroupInterviewRoom · 그룹 면접방", () => {
         room.roomInfo = info();
         render(view());
 
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "답변 완료" })));
+        fireEvent.click(screen.getByRole("button", { name: "답변 완료" }));
+
+        await flushPromises();
 
         expect(room.submitAnswer).toHaveBeenCalledWith(3);
       });
@@ -322,7 +324,8 @@ describe("GroupInterviewRoom · 그룹 면접방", () => {
 
         answerState("submitFailed");
         expect(screen.getByText("답변을 저장하지 못했어요")).toBeDefined();
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "다시 시도" })));
+        fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+        await flushPromises();
 
         expect(room.submitAnswer).toHaveBeenCalledWith(3);
       });
@@ -551,7 +554,9 @@ describe("GroupInterviewRoom · 그룹 면접방", () => {
         render(view());
         advance(0);
 
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "+1분" })));
+        fireEvent.click(screen.getByRole("button", { name: "+1분" }));
+
+        await flushPromises();
 
         expect(extendTurn).toHaveBeenCalledWith(7);
       });
@@ -564,7 +569,9 @@ describe("GroupInterviewRoom · 그룹 면접방", () => {
         render(view());
         advance(0);
 
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "+1분" })));
+        fireEvent.click(screen.getByRole("button", { name: "+1분" }));
+
+        await flushPromises();
 
         expect(screen.getByText("이미 연장했어요.")).toBeDefined();
       });
@@ -576,7 +583,8 @@ describe("GroupInterviewRoom · 그룹 면접방", () => {
         room.roomInfo = info({ remainingSeconds: 20 });
         const { rerender } = render(view());
         advance(0);
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "+1분" })));
+        fireEvent.click(screen.getByRole("button", { name: "+1분" }));
+        await flushPromises();
 
         room.roomInfo = {
           ...info(),

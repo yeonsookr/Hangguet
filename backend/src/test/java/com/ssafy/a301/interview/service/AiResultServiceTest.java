@@ -262,8 +262,8 @@ class AiResultServiceTest {
         String completed =
                 planCompleted(session, 5)
                         .replace(
-                                "\"criteria\":\"기준3\",\"claimId\":\"c1\"}",
-                                "\"criteria\":\"기준3\",\"claimId\":\"c1\",\"companyItem\":{\"section\":\"market\",\"summary\":\"배송·결제"
+                                "\"criteria\":\"기준3\",\"claimIds\":[\"c1\"]}",
+                                "\"criteria\":\"기준3\",\"claimIds\":[\"c1\",\"c2\"],\"companyItem\":{\"section\":\"market\",\"summary\":\"배송·결제"
                                     + " 속도가 경쟁 요소\",\"quote\":\"…\"}}");
 
         assertThat(results.handle(completed)).isEqualTo(Outcome.SAVED);
@@ -278,17 +278,39 @@ class AiResultServiceTest {
         assertThat(pool)
                 .allSatisfy(
                         item -> {
-                            assertThat(item.getClaimId()).isEqualTo("c1");
                             assertThat(item.getPromptVersion()).isEqualTo("plan-v1");
                             assertThat(item.getModelVersion()).isEqualTo("gms-test");
                         });
         assertThat(pool.get(2).getCriteria()).isEqualTo("기준3");
+        // 질문이 근거로 삼은 주장 id를 모두 저장한다(AI 명세 2장 claimIds)
+        assertThat(pool.get(2).getClaimIds()).containsExactly("c1", "c2");
+        assertThat(pool.get(0).getClaimIds()).containsExactly("c1");
         assertThat(pool.get(2).getCompanyItem()).isEqualTo(companyItem);
         assertThat(pool.get(0).getCompanyItem()).isNull();
         // 면접 계획에도 연결 회사 항목이 남는다
         assertThat(plans.findById(session.getId()).orElseThrow().question(3).orElseThrow())
                 .extracting(PlanQuestion::companyItem)
                 .isEqualTo(companyItem);
+    }
+
+    // 기준: AI 명세 2장 전환 호환(claimIds가 없으면 claimId 하나를 1개짜리 목록으로 읽는다)
+    @Test
+    void planQuestionsWithSingleClaimIdAreReadAsOneClaimList() {
+        InterviewSession session = newSession(InterviewMode.CHAT);
+        runtimes.startPlan(session.getId(), STARTED_AT.toInstant());
+        String completed =
+                planCompleted(session, 5).replace("\"claimIds\":[\"c1\"]", "\"claimId\":\"c2\"");
+
+        assertThat(results.handle(completed)).isEqualTo(Outcome.SAVED);
+
+        assertThat(
+                        poolItems.findByApplicationIdAndPersonaOrderById(
+                                session.getApplication().getId(), Persona.DEVIL))
+                .extracting(QuestionPoolItem::getClaimIds)
+                .containsOnly(List.of("c2"));
+        assertThat(plans.findById(session.getId()).orElseThrow().getQuestions())
+                .extracting(PlanQuestion::claimIds)
+                .containsOnly(List.of("c2"));
     }
 
     // 기준: AI 명세 2장 출제 자리 배정(보관함에 넣은 뒤 오래된 미사용 질문부터 배정하고 배정한 질문의 버전으로 저장한다)
@@ -877,7 +899,7 @@ class AiResultServiceTest {
                 new QuestionPoolItem(
                         application,
                         Persona.DEVIL,
-                        new PlanQuestion(1, content, "기준", "c1", null, null),
+                        new PlanQuestion(1, content, "기준", List.of("c1"), null, null),
                         promptVersion,
                         "gms-test");
         em.persist(item);
@@ -896,7 +918,7 @@ class AiResultServiceTest {
                                                         seq,
                                                         "질문" + seq,
                                                         "기준" + seq,
-                                                        "c1",
+                                                        List.of("c1"),
                                                         null,
                                                         null))
                                 .toList(),
@@ -919,7 +941,7 @@ class AiResultServiceTest {
                     .append(seq == 1 ? "" : ",")
                     .append(
                             """
-                            {"seq":%d,"content":"질문%d","criteria":"기준%d","claimId":"c1"}
+                            {"seq":%d,"content":"질문%d","criteria":"기준%d","claimIds":["c1"]}
                             """
                                     .formatted(seq, seq, seq)
                                     .strip());

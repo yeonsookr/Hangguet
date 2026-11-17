@@ -38,6 +38,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class AiJobMessages {
     private static final String PERSONA = "persona";
+    private static final String COVER_LETTER_ITEMS = "coverLetterItems";
     private static final DateTimeFormatter MILLIS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
 
@@ -111,7 +112,7 @@ public class AiJobMessages {
         Map<String, Object> message = header(job, "applicationId", job.getApplicationId());
         message.put("companyName", application.getCompanyName());
         message.put("jobTitle", application.getJobTitle());
-        message.put("coverLetterItems", coverLetterItems(application));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(application));
         return message;
     }
 
@@ -120,7 +121,7 @@ public class AiJobMessages {
         Application application = session.getApplication();
         message.put("companyName", application.getCompanyName());
         message.put("jobTitle", application.getJobTitle());
-        message.put("coverLetterItems", coverLetterItems(application));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(application));
         message.put(PERSONA, session.getPersona().name());
         putCompanyCard(message, session);
         // 그룹 면접만 보낸다. 없으면 AI가 5개를 만든다(개인 면접은 지금과 같다)
@@ -136,18 +137,20 @@ public class AiJobMessages {
         if (!claims.isEmpty()) {
             message.put("claims", claims);
         }
-        // 같은 보관함에서 이미 출제한 질문과 같은 질문은 만들지 않게 한다. AI가 claimId를 필수로 읽으므로 주장을 가리키지 않는 질문은 뺀다(AI 명세 2장)
+        // 같은 보관함에서 이미 출제한 질문과 같은 질문은 만들지 않게 한다. AI가 근거 주장 id를 필수로 읽으므로 주장을 가리키지 않는 질문은 제외한다.
+        // claimIds로 변경하기 전의 AI도 읽도록 첫 id를 claimId에도 담는다(AI 명세 2장 전환 호환)
         List<Map<String, Object>> asked =
                 poolItems
                         .findByApplicationIdAndPersonaAndUsedAtIsNotNullOrderById(
                                 application.getId(), session.getPersona())
                         .stream()
-                        .filter(item -> item.getClaimId() != null)
+                        .filter(item -> item.getClaimIds() != null && !item.getClaimIds().isEmpty())
                         .map(
                                 item -> {
                                     Map<String, Object> entry = new LinkedHashMap<>();
                                     entry.put("content", item.getContent());
-                                    entry.put("claimId", item.getClaimId());
+                                    entry.put("claimIds", item.getClaimIds());
+                                    entry.put("claimId", item.getClaimIds().getFirst());
                                     return entry;
                                 })
                         .toList();
@@ -183,7 +186,7 @@ public class AiJobMessages {
         InterviewPlan plan = plan(job);
         message.put("mode", session.getMode().name());
         message.put(PERSONA, session.getPersona().name());
-        message.put("coverLetterItems", coverLetterItems(session.getApplication()));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(session.getApplication()));
         message.put("claims", plan.getClaims());
         List<Map<String, Object>> answered =
                 answers.findWithQuestionBySessionId(session.getId()).stream()
