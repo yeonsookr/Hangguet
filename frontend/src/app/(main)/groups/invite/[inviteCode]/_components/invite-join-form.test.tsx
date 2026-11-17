@@ -1,5 +1,5 @@
 // 기준: Figma [초안] G03 초대 확인 · 참가(484:2552) · BE Swagger 10.2 초대 확인 · 10.3 그룹 참가(Idempotency-Key)
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +7,7 @@ import { joinGroup } from "@/lib/group/actions";
 import type { ApplicationListItem, InviteResponse } from "@/types/api";
 
 import { InviteJoinForm } from "./invite-join-form";
+import { flushPromises } from "@/test/flush";
 
 // 경계 mock: 서버 액션(10.3) · 연출 · 멱등 키 난수
 vi.mock("@/lib/group/actions", () => ({ joinGroup: vi.fn(async () => ({})) }));
@@ -81,7 +82,8 @@ describe("InviteJoinForm · G03 초대 확인 · 참가", () => {
             applications={[added, ...APPLICATIONS]}
           />,
         );
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+        fireEvent.click(screen.getByRole("button", { name: "참가하기" }));
+        await flushPromises();
 
         expect(joinGroup).toHaveBeenCalledWith(
           { inviteCode: "K7Q2ZP", applicationId: 21, jobCategory: "DATA_AI" },
@@ -107,7 +109,8 @@ describe("InviteJoinForm · G03 초대 확인 · 참가", () => {
 
         rerender(view("hidden"));
         rerender(view("visible"));
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+        fireEvent.click(screen.getByRole("button", { name: "참가하기" }));
+        await flushPromises();
 
         expect(joinGroup).toHaveBeenCalledWith(
           { inviteCode: "K7Q2ZP", applicationId: 9, jobCategory: "DEVELOPMENT" },
@@ -121,7 +124,9 @@ describe("InviteJoinForm · G03 초대 확인 · 참가", () => {
         renderForm();
         fireEvent.click(screen.getByRole("radio", { name: "데이터·AI" }));
 
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+        fireEvent.click(screen.getByRole("button", { name: "참가하기" }));
+
+        await flushPromises();
 
         expect(joinGroup).toHaveBeenCalledWith(
           { inviteCode: "K7Q2ZP", applicationId: 15, jobCategory: "DATA_AI" },
@@ -135,7 +140,9 @@ describe("InviteJoinForm · G03 초대 확인 · 참가", () => {
         vi.mocked(joinGroup).mockResolvedValueOnce({ formError: "자리가 다 찼어요." });
         renderForm();
 
-        await act(async () => fireEvent.click(screen.getByRole("button", { name: "참가하기" })));
+        fireEvent.click(screen.getByRole("button", { name: "참가하기" }));
+
+        await flushPromises();
 
         expect(screen.getByRole("alert").textContent).toBe("자리가 다 찼어요.");
       });
