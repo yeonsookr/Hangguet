@@ -89,8 +89,8 @@ export const interviewPath = (sessionId: number) => `/interview/${sessionId}`;
 export const resultPath = (sessionId: number) => `/interview/${sessionId}/result`;
 
 /**
- * S07-1 면접 다시보기(6.4). S07 [면접 다시보기]로 들어온다. S07 질문별 피드백의 [자세히 보기]는 그 질문 순서(seq)를 q로 붙여
- * 그 질문을 펼친 채로 연다.
+ * S07-1 면접 다시보기(6.4). S07 [면접 다시보기]로 들어온다.
+ * 질문 순서(seq)를 지정하면 q로 붙여 그 질문을 펼친 채로 연다.
  */
 export function replayPath(sessionId: number, seq?: number) {
   const query = seq === undefined ? "" : `?q=${seq}`;
