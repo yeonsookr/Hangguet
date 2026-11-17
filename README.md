@@ -131,51 +131,34 @@
 - **면접방**: BE가 LiveKit 입장 토큰을 발급하고 AI 에이전트를 방에 배정합니다. 에이전트가 사용자 음성을 받아 STT → 반응 판단 → TTS로 면접을 진행합니다.
 - **채점 · 녹화**: BE와 AI는 HTTP 대신 Redis 큐로만 주고받습니다. 질문 생성 · 채점 · 결과 · 녹화 합치기를 큐마다 나눈 작업자가 처리합니다.
 
-
-## 핵심 설계
-
-### 면접 중 응답 지연 줄이기
-
-기본 질문과 채점 기준은 면접 전에 미리 만들어 두고, 면접 중에는 STT · 반응 판단 · TTS만 실시간으로 돕니다.
-LLM은 답변을 파고드는 꼬리질문에만 쓰고, 다음 질문 앞에서 기다리지 않도록 필요한 시점에 미리 만들어 둡니다.
-
-### AI 에이전트 · 녹화 서버 오토스케일링
-
-부하 테스트에서 면접 중 CPU를 가장 많이 쓴 AI 에이전트와 녹화(Egress)를 메인 서버에서 떼어, 동시 면접 수에 따라 대수가 늘고 줄도록 Auto Scaling Group으로 옮겼습니다.
-축소할 때는 진행 중인 면접 · 녹화가 끊기지 않도록 끝날 때까지 기다렸다가 내려갑니다.
-
-![오토스케일링 구성](assets/autoscale.png)
-
-
-### 부하 테스트와 모니터링
-
-시나리오별 부하 테스트로 서버 한계를 측정하고, 서버 · 컨테이너 · LiveKit 지표와 로그를 Grafana 한곳에서 볼 수 있습니다. 장애는 Mattermost 알림으로 받습니다.
-
-<!-- TODO: Grafana 대시보드 캡처 (loadtest/report/img/ 재사용 가능, 선택) -->
-![모니터링 대시보드](assets/monitoring.jpg)
-
-
 ## 팀원
 
-<!-- TODO: 역할은 docs/전체기획.md 초기 분담 기준. 실제 역할로 고치고 사진 추가 -->
+<table>
+  <tr>
+    <td align="center" colspan="2"><img src="assets/profile/haejun.webp" width="80" /><br/>이해준 · Infra</td>
+    <td align="center" colspan="2"><img src="assets/profile/yeonsu.webp" width="80" /><br/>박연수 · AI</td>
+    <td align="center" colspan="2"><img src="assets/profile/jeongbok.webp" width="80" /><br/>이정복 · FE</td>
+  </tr>
+  <tr>
+    <td align="center" colspan="3"><img src="assets/profile/jiwoong.webp" width="80" /><br/>전지웅 · BE</td>
+    <td align="center" colspan="3"><img src="assets/profile/gyeol.webp" width="80" /><br/>한결 · BE</td>
+  </tr>
+</table>
 
-|                                                     | 이름  | 역할                          | 학습 기록                      |
-|:---------------------------------------------------:|-----|-----------------------------|----------------------------|
-| <img src="assets/profile/dabin.jpg" width="80" />   | 박다빈 | 면접 AI · 질문 생성 · 답변 평가      | [Readme](박다빈/Readme.md) |
-| <img src="assets/profile/yeonsu.jpg" width="80" />  | 박연수 | 면접관 아바타 · TTS               | [Readme](박연수/Readme.md) |
-| <img src="assets/profile/jeongbok.jpg" width="80" /> | 이정복 | 화면 · Frontend                | [Readme](이정복/Readme.md) |
-| <img src="assets/profile/haejun.jpg" width="80" />  | 이해준 | 언어 · 비언어 피드백 · Infra        | [Readme](이해준/Readme.md) |
-| <img src="assets/profile/jiwoong.jpg" width="80" /> | 전지웅 | 면접관 반응 로직                    | [Readme](전지웅/Readme.md) |
-| <img src="assets/profile/gyeol.jpg" width="80" />   | 한결  | 면접관 아바타                      | [Readme](한결/Readme.md)  |
 
 ## Repository
 
 - `frontend/`: Next.js 사용자 화면
 - `admin/`: React + Vite 관리 페이지
 - `backend/`: Spring Boot API 서버
-- `ai/`: 면접 에이전트(LiveKit Agents)와 질문 생성 · 채점 · 녹화 합치기 작업자
-- `company-pipeline/`: 회사 카드 파이프라인(Airflow · MinIO, MVP 범위 밖)
-- `mock/`: FE 개발용 목 API 서버
-- `deploy/`: 개발 · 운영 서버 compose, ASG 실행 키트, 모니터링 설정
-- `loadtest/`: 부하 테스트 시나리오와 결과 보고서
-- `docs/`: 기획 · 명세 · 협업 문서
+- `ai/`: LiveKit 면접 에이전트와 질문 생성 · 채점 · 녹화 작업자
+- `company-pipeline/`: 공시 · 뉴스 수집, 회사 카드 생성 · 게시 파이프라인
+- `shared/`: AI와 회사 카드 파이프라인이 함께 쓰는 분류 기준 패키지
+- `mock/`: 프런트엔드 개발용 목 API 서버
+- `deploy/`: 개발 · 운영 · 목 서버 배포 설정, ASG 실행 키트, 모니터링 설정
+- `loadtest/`: k6 · 브라우저 부하 테스트 시나리오와 결과 보고서
+- `assets/`: README에 쓰는 서비스 화면 · 아키텍처 이미지
+- `docs/`: 기획 · API/AI 명세 · 설계 · 협업 문서
+- `exec/`: 빌드 · 배포와 외부 서비스 설정 매뉴얼
+- `docker-compose.yml`: 로컬 개발용 PostgreSQL · Redis
+- `.gitlab-ci.yml`: GitLab CI/CD 파이프라인
