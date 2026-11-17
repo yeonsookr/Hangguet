@@ -435,24 +435,38 @@ class AiJobMessagesTest {
                 .containsEntry("questionCount", InterviewPlan.GROUP_QUESTION_COUNT);
     }
 
-    // 기준: AI 명세 2장(개인 면접 PLAN의 askedQuestions는 같은 지원서 · 같은 면접관에서 출제한 보관함 질문. 없으면 생략)
+    // 기준: AI 명세 2장(개인 면접 PLAN의 askedQuestions는 같은 지원서 · 같은 면접관에서 출제한 보관함 질문. 없으면 생략) · 전환
+    // 호환(claimIds의 첫 id를 claimId에도)
     @Test
     void planMessageHasAskedPoolQuestionsOfSameApplicationAndPersona() {
         InterviewSession session = newSession(InterviewMode.CHAT);
         Application application = session.getApplication();
-        poolItem(application, Persona.DEVIL, "출제1", "c1").markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "출제1", List.of("c1")).markUsed(CREATED_AT);
         poolItem(application, Persona.DEVIL, "주장 없는 질문", null).markUsed(CREATED_AT);
-        poolItem(application, Persona.DEVIL, "출제하지 않은 질문", "c1");
-        poolItem(application, Persona.COFFEE_CHAT, "다른 면접관", "c1").markUsed(CREATED_AT);
-        poolItem(application, Persona.DEVIL, "출제2", "c2").markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "빈 주장 목록", List.of()).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "출제하지 않은 질문", List.of("c1"));
+        poolItem(application, Persona.COFFEE_CHAT, "다른 면접관", List.of("c1")).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "출제2", List.of("c2", "c3")).markUsed(CREATED_AT);
         em.flush();
 
         assertThat(messages.of(withId(AiJob.plan(session.getId()))))
                 .containsEntry(
                         "askedQuestions",
                         List.of(
-                                Map.of("content", "출제1", "claimId", "c1"),
-                                Map.of("content", "출제2", "claimId", "c2")));
+                                Map.of(
+                                        "content",
+                                        "출제1",
+                                        "claimIds",
+                                        List.of("c1"),
+                                        "claimId",
+                                        "c1"),
+                                Map.of(
+                                        "content",
+                                        "출제2",
+                                        "claimIds",
+                                        List.of("c2", "c3"),
+                                        "claimId",
+                                        "c2")));
         assertThat(messages.of(withId(AiJob.plan(newSession(InterviewMode.CHAT).getId()))))
                 .doesNotContainKey("askedQuestions");
     }
@@ -508,12 +522,12 @@ class AiJobMessagesTest {
 
     // 주장 추출 결과(claims.extracted)로 저장한 것처럼 넣는다
     private QuestionPoolItem poolItem(
-            Application application, Persona persona, String content, String claimId) {
+            Application application, Persona persona, String content, List<String> claimIds) {
         QuestionPoolItem item =
                 new QuestionPoolItem(
                         application,
                         persona,
-                        new PlanQuestion(1, content, "기준", claimId, null, null),
+                        new PlanQuestion(1, content, "기준", claimIds, null, null),
                         "plan-v8",
                         "gms-test");
         em.persist(item);
@@ -593,7 +607,7 @@ class AiJobMessagesTest {
                                                         seq,
                                                         "질문" + seq,
                                                         "기준" + seq,
-                                                        "c1",
+                                                        List.of("c1"),
                                                         null,
                                                         null))
                                 .toList(),

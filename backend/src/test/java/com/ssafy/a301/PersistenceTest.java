@@ -208,6 +208,25 @@ class PersistenceTest {
                 .hasMessageContaining("uk_cover_letter_items_application_order");
     }
 
+    // 기준: AI 명세 2장 전환 호환(claimIds로 변경하기 전에 저장한 플랜의 claimId 하나는 1개짜리 목록으로 읽는다)
+    @Test
+    void planSavedWithSingleClaimIdIsReadAsOneClaimList() {
+        InterviewSession session = newSession("old-plan@ssafy.com", InterviewMode.CHAT);
+        em.createNativeQuery(
+                        "INSERT INTO interview_plans (session_id, claims, questions,"
+                            + " prompt_version, model_version, created_at) VALUES (?1, CAST('[]' AS"
+                            + " jsonb), CAST(?2 AS jsonb), 'plan-v8', 'gms-test', now())")
+                .setParameter(1, session.getId())
+                .setParameter(
+                        2,
+                        "[{\"seq\":1,\"content\":\"질문1\",\"criteria\":\"기준1\",\"claimId\":\"c3\"}]")
+                .executeUpdate();
+        em.clear();
+
+        assertThat(em.find(InterviewPlan.class, session.getId()).question(1))
+                .hasValueSatisfying(q -> assertThat(q.claimIds()).containsExactly("c3"));
+    }
+
     @Test
     void planIsSavedOncePerSessionAndReadBySeq() {
         InterviewSession session = newSession("plan@ssafy.com", InterviewMode.VIDEO);
@@ -216,8 +235,8 @@ class PersistenceTest {
                         session.getId(),
                         List.of(new PlanClaim("c1", "응답 시간을 40% 줄였다", "NUMBER", 4, null)),
                         List.of(
-                                new PlanQuestion(1, "질문1", "기준1", "c1", null, null),
-                                new PlanQuestion(2, "질문2", "기준2", "c1", null, null)),
+                                new PlanQuestion(1, "질문1", "기준1", List.of("c1"), null, null),
+                                new PlanQuestion(2, "질문2", "기준2", List.of("c1", "c2"), null, null)),
                         "plan-v1",
                         "gms-test"));
         em.flush();
@@ -231,6 +250,7 @@ class PersistenceTest {
                         q -> {
                             assertThat(q.content()).isEqualTo("질문2");
                             assertThat(q.criteria()).isEqualTo("기준2");
+                            assertThat(q.claimIds()).containsExactly("c1", "c2");
                         });
         assertThat(plan.question(3)).isEmpty();
         assertThat(plan.getPromptVersion()).isEqualTo("plan-v1");
@@ -297,7 +317,7 @@ class PersistenceTest {
                 new QuestionPoolItem(
                         application,
                         Persona.COFFEE_CHAT,
-                        new PlanQuestion(3, "질문3", "기준3", "c1", companyItem, null),
+                        new PlanQuestion(3, "질문3", "기준3", List.of("c1", "c2"), companyItem, null),
                         "plan-v8",
                         "gms-test");
         em.persist(item);
@@ -308,6 +328,7 @@ class PersistenceTest {
         assertThat(found.getPersona()).isEqualTo(Persona.COFFEE_CHAT);
         assertThat(found.getContent()).isEqualTo("질문3");
         assertThat(found.getCompanyItem()).isEqualTo(companyItem);
+        assertThat(found.getClaimIds()).containsExactly("c1", "c2");
         assertThat(found.getPromptVersion()).isEqualTo("plan-v8");
     }
 

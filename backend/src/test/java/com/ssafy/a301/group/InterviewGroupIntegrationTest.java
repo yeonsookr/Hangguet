@@ -2515,7 +2515,7 @@ class InterviewGroupIntegrationTest {
                     .append(seq == 1 ? "" : ",")
                     .append(
                             """
-                            {"seq":%d,"content":"질문%d","criteria":"기준%d","claimId":"c1","companyItem":%s}
+                            {"seq":%d,"content":"질문%d","criteria":"기준%d","claimIds":["c1"],"companyItem":%s}
                             """
                                     .formatted(
                                             seq,
