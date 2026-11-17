@@ -483,6 +483,10 @@ class GroupInterviewRunner:
             return
         if phase in (GroupPhase.ASKING, GroupPhase.SPEAKING, GroupPhase.ANSWERING):
             self._subscribe_to(turn.session_id)
+        await self._follow_phase(turn, phase, info)
+
+    async def _follow_phase(self, turn: Turn, phase: GroupPhase, info: RoomInfo) -> None:
+        """차례 단계에 맞춰 질문 말하기 · 답변 듣기 작업을 시작하거나 멈춘다."""
         work = self._work_of(turn)
         if phase is GroupPhase.ASKING:
             await self._follow_asking(turn, info, work)
