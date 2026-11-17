@@ -2034,23 +2034,7 @@ class InterviewGroupIntegrationTest {
                                 status ->
                                         jobMessages.of(
                                                 aiJobRepository.findById(jobId).orElseThrow())));
-        OffsetDateTime startedAt = sessions.findById(a).orElseThrow().getStartedAt();
-        assertThat(message.path("rawPrefix").asString())
-                .isEqualTo(
-                        "recordings/raw/group-"
-                                + group.groupId()
-                                + "/"
-                                + startedAt.toInstant().toEpochMilli()
-                                + "/");
-        assertThat(message.path("roomName").asString()).isEqualTo("group-" + group.groupId());
-        assertThat(message.path("candidateIdentity").asString()).isEqualTo("candidate-" + a);
-        assertThat(message.path("objectKey").asString()).isEqualTo("recordings/" + a + ".mp4");
-        assertThat(message.path("segments").size()).isEqualTo(1);
-        JsonNode segment = message.path("segments").get(0);
-        assertThat(OffsetDateTime.parse(segment.path("start").asString()))
-                .isBefore(OffsetDateTime.parse(segment.path("end").asString()));
-        assertThat(segment.path("start").asString())
-                .matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\+09:00");
+        assertMergeMessage(message, group.groupId(), a);
 
         // 그룹 화상 세션 2개의 대기 상한은 그룹 종료 후 30분이다(API 명세 6.4).
         OffsetDateTime now = OffsetDateTime.now();
@@ -2114,6 +2098,29 @@ class InterviewGroupIntegrationTest {
         mvc.perform(as(owner.get(a), get(replayPath)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.videoStatus").value("MERGING"));
+    }
+
+    // 합치기 작업 메시지: 이번 시작 시도의 그룹 녹화 위치 · 내 참가자 이름 · 저장 위치 · 본인 답변 구간(KST 밀리초)
+    private void assertMergeMessage(JsonNode message, long groupId, long sessionId) {
+        OffsetDateTime startedAt = sessions.findById(sessionId).orElseThrow().getStartedAt();
+        assertThat(message.path("rawPrefix").asString())
+                .isEqualTo(
+                        "recordings/raw/group-"
+                                + groupId
+                                + "/"
+                                + startedAt.toInstant().toEpochMilli()
+                                + "/");
+        assertThat(message.path("roomName").asString()).isEqualTo("group-" + groupId);
+        assertThat(message.path("candidateIdentity").asString())
+                .isEqualTo("candidate-" + sessionId);
+        assertThat(message.path("objectKey").asString())
+                .isEqualTo("recordings/" + sessionId + ".mp4");
+        assertThat(message.path("segments").size()).isEqualTo(1);
+        JsonNode segment = message.path("segments").get(0);
+        assertThat(OffsetDateTime.parse(segment.path("start").asString()))
+                .isBefore(OffsetDateTime.parse(segment.path("end").asString()));
+        assertThat(segment.path("start").asString())
+                .matches(".*T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\+09:00");
     }
 
     private String rejected(long groupId, OffsetDateTime occurredAt) {

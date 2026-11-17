@@ -38,6 +38,7 @@ import org.springframework.stereotype.Component;
 @Component
 public class AiJobMessages {
     private static final String PERSONA = "persona";
+    private static final String COVER_LETTER_ITEMS = "coverLetterItems";
     private static final DateTimeFormatter MILLIS =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX");
 
@@ -111,7 +112,7 @@ public class AiJobMessages {
         Map<String, Object> message = header(job, "applicationId", job.getApplicationId());
         message.put("companyName", application.getCompanyName());
         message.put("jobTitle", application.getJobTitle());
-        message.put("coverLetterItems", coverLetterItems(application));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(application));
         return message;
     }
 
@@ -120,7 +121,7 @@ public class AiJobMessages {
         Application application = session.getApplication();
         message.put("companyName", application.getCompanyName());
         message.put("jobTitle", application.getJobTitle());
-        message.put("coverLetterItems", coverLetterItems(application));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(application));
         message.put(PERSONA, session.getPersona().name());
         putCompanyCard(message, session);
         // 그룹 면접만 보낸다. 없으면 AI가 5개를 만든다(개인 면접은 지금과 같다)
@@ -185,7 +186,7 @@ public class AiJobMessages {
         InterviewPlan plan = plan(job);
         message.put("mode", session.getMode().name());
         message.put(PERSONA, session.getPersona().name());
-        message.put("coverLetterItems", coverLetterItems(session.getApplication()));
+        message.put(COVER_LETTER_ITEMS, coverLetterItems(session.getApplication()));
         message.put("claims", plan.getClaims());
         List<Map<String, Object>> answered =
                 answers.findWithQuestionBySessionId(session.getId()).stream()

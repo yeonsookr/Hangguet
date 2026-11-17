@@ -91,18 +91,7 @@ export function GroupInterviewRoom({
   /** 10.4 turn(면접방 정보와 같은 차례 정보). 면접방 정보를 받기 전에만 쓴다. 받지 못했으면 undefined(직전 값을 둔다) */
   turn?: RoomInfo | null;
 }>) {
-  // 다시 그릴 때 10.4가 잠깐 실패해도(배포 중 502 등) 직전에 받은 닉네임 · 차례로 계속 그린다
-  const [kept, setKept] = useState({ members: receivedMembers ?? [], turn: receivedTurn ?? null });
-  if (
-    (receivedMembers !== undefined && receivedMembers !== kept.members) ||
-    (receivedTurn !== undefined && receivedTurn !== kept.turn)
-  ) {
-    setKept({
-      members: receivedMembers ?? kept.members,
-      turn: receivedTurn === undefined ? kept.turn : receivedTurn,
-    });
-  }
-  const { members, turn } = kept;
+  const { members, turn } = useKeptGroupInfo(receivedMembers, receivedTurn);
   const reduce = useReducedMotion();
   const reset = useInterviewStore((state) => state.reset);
   const uiHidden = useInterviewStore((state) => state.uiHidden);
@@ -186,6 +175,24 @@ export function GroupInterviewRoom({
       </AnimatePresence>
     </>
   );
+}
+
+/** 다시 그릴 때 10.4가 잠깐 실패해도(배포 중 502 등) 직전에 받은 닉네임 · 차례로 계속 그린다 */
+function useKeptGroupInfo(
+  receivedMembers: readonly ParticipantResponse[] | undefined,
+  receivedTurn: RoomInfo | null | undefined,
+) {
+  const [kept, setKept] = useState({ members: receivedMembers ?? [], turn: receivedTurn ?? null });
+  if (
+    (receivedMembers !== undefined && receivedMembers !== kept.members) ||
+    (receivedTurn !== undefined && receivedTurn !== kept.turn)
+  ) {
+    setKept({
+      members: receivedMembers ?? kept.members,
+      turn: receivedTurn === undefined ? kept.turn : receivedTurn,
+    });
+  }
+  return kept;
 }
 
 /** 질문 하나를 가리키는 수(답변자 면접 id · 질문 순서). 번개 연출이 '질문이 바뀌었는지'를 이것으로 본다 */
