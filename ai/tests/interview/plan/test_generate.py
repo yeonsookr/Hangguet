@@ -19,6 +19,11 @@ from app.interview.plan.questions import (
 from app.worker.messages import Claim, ClaimType, PlanJob
 from tests.interview.plan.fakes import JOB, FakeChat, question
 
+# 근거 주장이 틀린 이유(questions.claim_ids_problem). 다시 생성 요청에 그대로 전달한다
+UNKNOWN = "근거 주장(claimIds)이 주장 목록에 없는 id를 가리켰다"
+EMPTY = "근거 주장(claimIds)이 비어 있었다"
+MIXED = "근거 주장(claimIds)이 서로 다른 문항의 주장을 함께 담았다"
+
 # 두 주장 모두 실무면접 기준이 드러나 JOB(개발자 면접관)의 질문 생성에 모두 전달한다(AI 명세 2장)
 CLAIMS = (
     Claim("c1", "주문 조회 응답 시간을 40% 줄였다", ClaimType.NUMBER, 4, ("실행·성과",)),
@@ -51,17 +56,29 @@ UNSUPPORTED_CLAIMS = {
 REQUESTED_AT = datetime(2026, 10, 22, 14, 3, 13, tzinfo=timezone(timedelta(hours=9)))
 
 
-def five(**claim_ids: str) -> dict[str, Any]:
+def five(**claim_ids: str | tuple[str, ...]) -> dict[str, Any]:
     """seq 1~5 질문.
 
-    키워드 q3="c9"처럼 특정 질문의 claimId만 변경한다.
+    키워드 q3="c9"나 q3=("c1", "c2")처럼 특정 질문의 근거 주장만 변경한다.
     """
-    return {"questions": [question(seq, claim_ids.get(f"q{seq}", "c1")) for seq in range(1, 6)]}
-
-
-def regenerated(claim_id: str = "c2", seq: Any = 9) -> dict[str, Any]:
     return {
-        "question": {"seq": seq, "content": "다시 묻는다?", "criteria": "근거", "claimId": claim_id}
+        "questions": [question(seq, *_ids(claim_ids.get(f"q{seq}", "c1"))) for seq in range(1, 6)]
+    }
+
+
+def _ids(value: str | tuple[str, ...]) -> tuple[str, ...]:
+    return (value,) if isinstance(value, str) else value
+
+
+def regenerated(*claim_ids: str, seq: Any = 9) -> dict[str, Any]:
+    """다시 생성한 질문. claim_ids를 생략하면 c2 하나를 근거로 삼는다."""
+    return {
+        "question": {
+            "seq": seq,
+            "content": "다시 묻는다?",
+            "criteria": "근거",
+            "claimIds": list(claim_ids or ("c2",)),
+        }
     }
 
 
@@ -197,7 +214,7 @@ def test_extract_keeps_half_claim_from_live_cover_letter(text: str) -> None:
 
 
 def test_check_question_set_sorts_by_seq() -> None:
-    questions = [Question(seq, "질문", "기준", "c1") for seq in (3, 1, 5, 2, 4)]
+    questions = [Question(seq, "질문", "기준", ("c1",)) for seq in (3, 1, 5, 2, 4)]
 
     assert [q.seq for q in check_question_set(questions, 5)] == [1, 2, 3, 4, 5]
 
@@ -207,7 +224,7 @@ def test_check_question_set_sorts_by_seq() -> None:
     [(1, 2, 3, 4), (1, 2, 3, 4, 5, 6), (1, 1, 2, 3, 4), (0, 1, 2, 3, 4), (2, 3, 4, 5, 6), ()],
 )
 def test_check_question_set_rejects_count_or_seq(seqs: tuple[int, ...]) -> None:
-    questions = [Question(seq, "질문", "기준", "c1") for seq in seqs]
+    questions = [Question(seq, "질문", "기준", ("c1",)) for seq in seqs]
 
     with pytest.raises(PlanOutputError):
         check_question_set(questions, 5)
@@ -215,14 +232,14 @@ def test_check_question_set_rejects_count_or_seq(seqs: tuple[int, ...]) -> None:
 
 def test_check_question_set_of_group_needs_seq_one_and_two() -> None:
     """그룹 면접(questionCount 2)은 seq 1~2로 정확히 2개다(AI 명세 2장)."""
-    questions = [Question(seq, "질문", "기준", "c1") for seq in (2, 1)]
+    questions = [Question(seq, "질문", "기준", ("c1",)) for seq in (2, 1)]
 
     assert [q.seq for q in check_question_set(questions, 2)] == [1, 2]
 
 
 @pytest.mark.parametrize("seqs", [(1,), (1, 2, 3), (1, 1), (2, 3), (1, 2, 3, 4, 5)])
 def test_check_question_set_of_group_rejects_count_or_seq(seqs: tuple[int, ...]) -> None:
-    questions = [Question(seq, "질문", "기준", "c1") for seq in seqs]
+    questions = [Question(seq, "질문", "기준", ("c1",)) for seq in seqs]
 
     with pytest.raises(PlanOutputError):
         check_question_set(questions, 2)
@@ -297,18 +314,18 @@ def test_generate_does_not_retry_unavailable_gms() -> None:
     assert len(chat.calls) == 1
 
 
-# claimId
+# 근거 주장(claimIds)
 
 
 def test_regenerates_only_question_with_unknown_claim() -> None:
-    """claimId가 틀린 3번 질문만 다시 생성하고, 나머지 질문은 그대로 유지한다."""
+    """근거 주장이 틀린 3번 질문만 다시 생성하고, 나머지 질문은 그대로 유지한다."""
     chat = FakeChat([five(q3="c9"), regenerated("c2")])
 
     result = generate_questions(chat, JOB, CLAIMS)
 
-    assert chat.calls[1] == build_regenerate_messages(JOB, CLAIMS, 3)
+    assert chat.calls[1] == build_regenerate_messages(JOB, CLAIMS, 3, reason=UNKNOWN)
     assert len(chat.calls) == 2
-    assert result.questions[2] == Question(3, "다시 묻는다?", "근거", "c2")
+    assert result.questions[2] == Question(3, "다시 묻는다?", "근거", ("c2",))
     expected = generate_questions(FakeChat([five()]), JOB, CLAIMS).questions
     assert [q for i, q in enumerate(result.questions) if i != 2] == [
         q for i, q in enumerate(expected) if i != 2
@@ -316,16 +333,16 @@ def test_regenerates_only_question_with_unknown_claim() -> None:
 
 
 def test_group_regenerates_only_question_with_unknown_claim() -> None:
-    """그룹 면접도 claimId가 틀린 질문만 다시 생성하고 질문 2개를 유지한다."""
+    """그룹 면접도 근거 주장이 틀린 질문만 다시 생성하고 질문 2개를 유지한다."""
     wrong = {"questions": [question(1), question(2, "c9")]}
     chat = FakeChat([wrong, regenerated("c2")])
 
     result = generate_questions(chat, GROUP_JOB, CLAIMS)
 
-    assert chat.calls[1] == build_regenerate_messages(GROUP_JOB, CLAIMS, 2)
+    assert chat.calls[1] == build_regenerate_messages(GROUP_JOB, CLAIMS, 2, reason=UNKNOWN)
     assert result.questions == (
-        Question(1, "1번 질문의 근거는 무엇인가?", "원인 분석 · 수치 근거", "c1"),
-        Question(2, "다시 묻는다?", "근거", "c2"),
+        Question(1, "1번 질문의 근거는 무엇인가?", "원인 분석 · 수치 근거", ("c1",)),
+        Question(2, "다시 묻는다?", "근거", ("c2",)),
     )
 
 
@@ -344,10 +361,16 @@ def test_regenerates_each_wrong_question_once() -> None:
     result = generate_questions(chat, JOB, CLAIMS)
 
     assert chat.calls[1:] == [
-        build_regenerate_messages(JOB, CLAIMS, 1),
-        build_regenerate_messages(JOB, CLAIMS, 4),
+        build_regenerate_messages(JOB, CLAIMS, 1, reason=UNKNOWN),
+        build_regenerate_messages(JOB, CLAIMS, 4, reason=UNKNOWN),
     ]
-    assert [q.claim_id for q in result.questions] == ["c1", "c1", "c1", "c2", "c1"]
+    assert [q.claim_ids for q in result.questions] == [
+        ("c1",),
+        ("c1",),
+        ("c1",),
+        ("c2",),
+        ("c1",),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -361,6 +384,86 @@ def test_fails_when_regenerated_question_is_still_wrong(second: Any) -> None:
     with pytest.raises(PlanFailedError):
         generate_questions(chat, JOB, CLAIMS)
     assert len(chat.calls) == 2
+
+
+# 문항 일치(AI 명세 2장 STEP 02): 한 질문의 근거 주장은 모두 같은 문항의 주장이어야 한다.
+# JOB 자기소개서는 문장 1~2가 1번 문항(지원 동기), 문장 3~6이 2번 문항(직무 경험)이다
+MOTIVE_CLAIM = Claim(
+    "c3", "대용량 트래픽 서비스를 만들고 싶다", ClaimType.EXPERIENCE, 2, ("전문성·성장",)
+)
+TWO_ITEM_CLAIMS = (*CLAIMS, MOTIVE_CLAIM)
+
+
+def test_question_may_use_claims_of_same_item() -> None:
+    """c1(문장 4)과 c2(문장 5)는 모두 2번 문항이므로 다시 생성하지 않는다."""
+    chat = FakeChat([five(q2=("c1", "c2"))])
+
+    result = generate_questions(chat, JOB, TWO_ITEM_CLAIMS)
+
+    assert len(chat.calls) == 1
+    assert result.questions[1].claim_ids == ("c1", "c2")
+
+
+def test_regenerates_question_mixing_claims_of_different_items() -> None:
+    """c1(2번 문항)과 c3(1번 문항)을 함께 근거로 삼은 질문만 다시 생성한다."""
+    chat = FakeChat([five(q3=("c1", "c3")), regenerated("c3")])
+
+    result = generate_questions(chat, JOB, TWO_ITEM_CLAIMS)
+
+    assert chat.calls[1] == build_regenerate_messages(JOB, TWO_ITEM_CLAIMS, 3, reason=MIXED)
+    assert [q.claim_ids for q in result.questions] == [
+        ("c1",),
+        ("c1",),
+        ("c3",),
+        ("c1",),
+        ("c1",),
+    ]
+
+
+def test_regenerates_question_without_claims() -> None:
+    reply = five()
+    reply["questions"][3]["claimIds"] = []
+    chat = FakeChat([reply, regenerated("c2")])
+
+    result = generate_questions(chat, JOB, CLAIMS)
+
+    assert chat.calls[1] == build_regenerate_messages(JOB, CLAIMS, 4, reason=EMPTY)
+    assert result.questions[3].claim_ids == ("c2",)
+
+
+NO_CLAIM_REGENERATED = {"question": {"content": "다시 묻는다?", "criteria": "근거", "claimIds": []}}
+
+
+@pytest.mark.parametrize("second", [regenerated("c1", "c3"), NO_CLAIM_REGENERATED])
+def test_fails_when_regenerated_question_still_mixes_items_or_has_no_claim(second: Any) -> None:
+    """다시 생성은 1회이므로 다시 생성한 질문의 근거 주장도 틀리면 실패한다."""
+    chat = FakeChat([five(q3=("c1", "c3")), second])
+
+    with pytest.raises(PlanFailedError):
+        generate_questions(chat, JOB, TWO_ITEM_CLAIMS)
+    assert len(chat.calls) == 2
+
+
+def test_claim_beyond_cover_letter_cannot_be_combined() -> None:
+    """문장 번호가 자기소개서 문장 수를 넘는 주장은 문항을 알 수 없으므로
+    다른 주장과 함께 근거로 삼을 수 없다.
+
+    그 주장 하나만 근거로 삼은 질문은 그대로 사용한다.
+    """
+    beyond = Claim("c4", "장애 대응 기준을 세웠다", ClaimType.EXPERIENCE, 99, ("실행·성과",))
+    other = Claim("c5", "배포 절차를 정리했다", ClaimType.EXPERIENCE, 100, ("실행·성과",))
+    claims = (*CLAIMS, beyond, other)
+    chat = FakeChat(
+        [five(q1="c4", q2=("c1", "c4"), q3=("c4", "c5")), regenerated("c1"), regenerated("c2")]
+    )
+
+    result = generate_questions(chat, JOB, claims)
+
+    assert chat.calls[1:] == [
+        build_regenerate_messages(JOB, claims, 2, reason=MIXED),
+        build_regenerate_messages(JOB, claims, 3, reason=MIXED),
+    ]
+    assert [q.claim_ids for q in result.questions[:3]] == [("c4",), ("c1",), ("c2",)]
 
 
 # 면접관별 주장 선택(AI 명세 2장): 주장의 인재상 기준이 면접관 기준과 겹치는 주장만 전달한다
@@ -408,8 +511,8 @@ def test_regenerates_question_on_claim_not_passed_to_question_generation() -> No
 
     result = generate_questions(chat, JOB, MIXED_CLAIMS)
 
-    assert chat.calls[1] == build_regenerate_messages(JOB, (PRACTICAL_CLAIM,), 3)
-    assert [q.claim_id for q in result.questions] == ["c1"] * 5
+    assert chat.calls[1] == build_regenerate_messages(JOB, (PRACTICAL_CLAIM,), 3, reason=UNKNOWN)
+    assert [q.claim_ids for q in result.questions] == [("c1",)] * 5
 
 
 def test_uses_all_claims_when_no_claim_shows_interviewer_criterion() -> None:
@@ -420,7 +523,13 @@ def test_uses_all_claims_when_no_claim_shows_interviewer_criterion() -> None:
     result = generate_questions(chat, JOB, claims)
 
     assert chat.calls == [build_question_messages(JOB, claims)]
-    assert [q.claim_id for q in result.questions] == ["c2", "c3", "c2", "c2", "c2"]
+    assert [q.claim_ids for q in result.questions] == [
+        ("c2",),
+        ("c3",),
+        ("c2",),
+        ("c2",),
+        ("c2",),
+    ]
 
 
 # 회사 정보 연결(AI 명세 2장 회사 카드 사용). JOB은 백엔드 개발자를 뽑는 개발자 면접관이므로
@@ -519,13 +628,28 @@ def test_group_two_company_links_are_retried_once() -> None:
 def test_talent_link_to_claim_with_other_criterion_is_retried() -> None:
     """인재상 항목은 분류값과 인재상 기준이 같은 주장과만 연결할 수 있다(AI 명세 2장)."""
     wrong = linked("co1")
-    wrong["questions"][0]["claimId"] = "c2"
+    wrong["questions"][0]["claimIds"] = ["c2"]
     chat = FakeChat([wrong, linked("co1")])
 
     result = generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
 
     assert len(chat.calls) == 2
-    assert (result.questions[0].claim_id, result.questions[0].company_item) == ("c1", "co1")
+    assert (result.questions[0].claim_ids, result.questions[0].company_item) == (("c1",), "co1")
+
+
+def test_talent_link_needs_only_one_candidate_claim() -> None:
+    """인재상 항목에 연결한 질문은 근거 주장 중 하나 이상이 연결 후보이면 된다(AI 명세 2장)."""
+    reply = linked("co1")
+    reply["questions"][0]["claimIds"] = ["c2", "c1"]
+    chat = FakeChat([reply])
+
+    result = generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
+
+    assert len(chat.calls) == 1
+    assert (result.questions[0].claim_ids, result.questions[0].company_item) == (
+        ("c2", "c1"),
+        "co1",
+    )
 
 
 def test_link_to_unclassified_item_is_retried() -> None:
@@ -574,35 +698,37 @@ def test_last_attempt_drops_company_item_not_in_candidates(
 def test_regenerated_question_keeps_company_item() -> None:
     """회사 항목과 연결한 질문을 다시 생성하면 같은 회사 항목과 연결한다."""
     first = linked("co1")
-    first["questions"][0]["claimId"] = "c9"
+    first["questions"][0]["claimIds"] = ["c9"]
     chat = FakeChat([first, regenerated("c2")])
 
     result = generate_questions(chat, CARD_JOB, CLAIMS)
 
     item = result.company_items[0]
-    assert chat.calls[1] == build_regenerate_messages(CARD_JOB, CLAIMS, 1, item)
-    assert (result.questions[0].claim_id, result.questions[0].company_item) == ("c2", "co1")
+    assert chat.calls[1] == build_regenerate_messages(CARD_JOB, CLAIMS, 1, item, reason=UNKNOWN)
+    assert (result.questions[0].claim_ids, result.questions[0].company_item) == (("c2",), "co1")
 
 
 def test_regenerated_talent_question_uses_only_claims_of_that_item() -> None:
     """인재상 항목과 연결한 질문은 그 항목과 연결할 수 있는 주장으로만 다시 생성한다."""
     wrong = linked("co1")
-    wrong["questions"][0]["claimId"] = "c9"
+    wrong["questions"][0]["claimIds"] = ["c9"]
     chat = FakeChat([wrong, wrong, regenerated("c1")])
 
     result = generate_questions(chat, DEVIL_CARD_JOB, CLAIMS)
 
     item = result.company_items[0]
-    assert chat.calls[2] == build_regenerate_messages(DEVIL_CARD_JOB, CLAIMS[:1], 1, item)
-    assert (result.questions[0].claim_id, result.questions[0].company_item) == ("c1", "co1")
+    assert chat.calls[2] == build_regenerate_messages(
+        DEVIL_CARD_JOB, CLAIMS[:1], 1, item, reason=UNKNOWN
+    )
+    assert (result.questions[0].claim_ids, result.questions[0].company_item) == (("c1",), "co1")
 
 
 def test_regenerated_talent_question_with_claim_not_given_fails() -> None:
     """인재상 항목과 연결할 수 없는 주장은 다시 생성할 때 전달하지 않은 주장이므로
-    다른 claimId 오류와 같이 처리한다.
+    다른 근거 주장 오류와 같이 처리한다.
     """
     wrong = linked("co1")
-    wrong["questions"][0]["claimId"] = "c9"
+    wrong["questions"][0]["claimIds"] = ["c9"]
     chat = FakeChat([wrong, wrong, regenerated("c2")])
 
     with pytest.raises(PlanFailedError):

@@ -84,7 +84,8 @@ class AskedQuestion:
     """같은 지원서·같은 면접관의 면접에서 이미 출제한 보관함 질문(AI 명세 2장 askedQuestions)."""
 
     content: str
-    claim_id: str
+    # 질문이 근거로 삼은 주장 id(AI 명세 2장 claimIds). 1개 이상이다
+    claim_ids: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -462,7 +463,7 @@ def _claims(data: Mapping[str, Any]) -> tuple[Claim, ...]:
                 talent_criteria=_talent_criteria(claim, path),
             )
         )
-    # 질문이 claimId로 주장을 가리키므로(AI 명세 2장) 같은 id가 두 번 있으면 대조 대상이 모호하다
+    # 질문이 claimIds로 주장을 가리키므로(AI 명세 2장) 같은 id가 두 번 있으면 대조 대상이 모호하다
     if len({claim.id for claim in claims}) != len(claims):
         raise InvalidJobError("claims의 id가 중복된다")
     return tuple(claims)
@@ -505,9 +506,27 @@ def _asked_questions(data: Mapping[str, Any]) -> tuple[AskedQuestion, ...]:
         path = f"askedQuestions[{i}]."
         question = _object(item, f"askedQuestions[{i}]")
         asked.append(
-            AskedQuestion(_text(question, "content", path), _text(question, "claimId", path))
+            AskedQuestion(_text(question, "content", path), _asked_claim_ids(question, path))
         )
     return tuple(asked)
+
+
+def _asked_claim_ids(question: Mapping[str, Any], path: str) -> tuple[str, ...]:
+    """출제한 질문의 근거 주장 id 목록이다.
+
+    claimIds가 없으면 주장 id 하나(claimId)를 1개짜리 목록으로 읽는다.
+    claimIds로 변경하기 전의 BE가 전송한 작업도 처리하기 위함이다(AI 명세 2장 전환 호환).
+    """
+    if question.get("claimIds") is None:
+        return (_text(question, "claimId", path),)
+    value = question["claimIds"]
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(i, str) and not is_java_blank(i) for i in value)
+    ):
+        raise InvalidJobError(f"{path}claimIds는 주장 id 1개 이상의 목록이어야 한다")
+    return tuple(value)
 
 
 def _question_count(data: Mapping[str, Any]) -> int:

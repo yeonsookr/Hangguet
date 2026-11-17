@@ -108,12 +108,13 @@ def test_publishes_progress_then_completed_plan() -> None:
                     "seq": seq,
                     "content": f"{seq}번 질문의 근거는 무엇인가?",
                     "criteria": "원인 분석 · 수치 근거",
+                    "claimIds": ["c2" if seq % 2 == 0 else "c1"],
                     "claimId": "c2" if seq % 2 == 0 else "c1",
                     "companyItem": None,
                 }
                 for seq in range(1, 6)
             ],
-            "promptVersion": "plan-v8",
+            "promptVersion": "plan-v9",
             "modelVersion": "gms-served",
         },
     ]
@@ -143,9 +144,21 @@ def test_completed_plan_has_linked_company_item_as_card_entry() -> None:
 
 def test_question_json_without_items_has_no_company_item() -> None:
     """회사 항목을 전달하지 않은 호출은 연결 번호가 있어도 companyItem이 null이다."""
-    question = Question(1, "질문", "기준", "c1", "co1")
+    question = Question(1, "질문", "기준", ("c1",), "co1")
 
     assert question_json(question)["companyItem"] is None
+
+
+def test_question_json_has_all_claim_ids_and_first_as_claim_id() -> None:
+    """근거 주장 id를 모두 담고, claimIds로 변경하기 전의 BE도 읽도록 첫 id를 claimId에 담는다
+    (AI 명세 2장 전환 호환).
+    """
+    question = Question(1, "질문", "기준", ("c2", "c1"))
+
+    assert {k: question_json(question)[k] for k in ("claimIds", "claimId")} == {
+        "claimIds": ["c2", "c1"],
+        "claimId": "c2",
+    }
 
 
 def test_completed_plan_keeps_claims_not_passed_to_question_generation() -> None:
@@ -421,8 +434,8 @@ def test_registered_as_plan_handler() -> None:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v8"
-    assert REGISTRY.require(VersionKind.PROMPT, GROUP_PROMPT_VERSION) == "plan-group-v1"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v9"
+    assert REGISTRY.require(VersionKind.PROMPT, GROUP_PROMPT_VERSION) == "plan-group-v2"
 
 
 def test_group_plan_has_two_questions_and_group_prompt_version() -> None:
@@ -435,7 +448,7 @@ def test_group_plan_has_two_questions_and_group_prompt_version() -> None:
     completed = pushed(redis)[-1]
     assert completed["type"] == "plan.completed"
     assert [q["seq"] for q in completed["questions"]] == [1, 2]
-    assert completed["promptVersion"] == "plan-group-v1"
+    assert completed["promptVersion"] == "plan-group-v2"
 
 
 def test_plan_chat_checks_gms_settings_on_call() -> None:

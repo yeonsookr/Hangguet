@@ -40,7 +40,8 @@ MAX_TALENT_CRITERIA_PER_CLAIM = 2
 # 하한 없이도 연결 후보가 있으면 연결하므로 하한은 두지 않는다(2026-11-10 GMS 실측)
 COMPANY_LINKED_MAX: Mapping[int, int] = {QUESTION_COUNT: 2, GROUP_PERSONAL_QUESTION_COUNT: 1}
 
-# AI 명세 2장: claimId가 없는 주장을 가리키면 그 질문만 1회 다시 생성한다
+# AI 명세 2장: 질문의 근거 주장(claimIds)이 비어 있거나, 없는 주장을 가리키거나,
+# 서로 다른 문항의 주장을 함께 담으면 그 질문만 1회 다시 생성한다
 CLAIM_ID_REGENERATIONS = 1
 
 # AI 명세 2장: STEP 01(주장 추출)이 끝나면 plan.progress(50)를 전송한다
