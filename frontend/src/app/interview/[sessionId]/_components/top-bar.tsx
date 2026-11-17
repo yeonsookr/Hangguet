@@ -48,8 +48,11 @@ export function TopBar({
   const online = useOnline();
   const persona = PERSONAS.find((info) => info.persona === session.persona);
   const mark = MARK[session.persona];
-  // 질문을 기다리는 동안(currentQuestion 없음)은 마지막으로 답한 질문 번호를 둔다.
-  const seq = Math.min(TOTAL_QUESTIONS, question?.seq ?? session.answeredCount);
+  // 질문을 기다리는 동안(currentQuestion 없음)은 마지막으로 답한 질문 번호를 둔다. 답한 직후에는 5.2 answeredCount가
+  // 아직 그 답을 세지 않아 하나 적으므로, 직전에 보이던 질문 번호를 기억해 두고 둘 중 큰 값을 쓴다(뒤로 가지 않게).
+  const [shownSeq, setShownSeq] = useState(question?.seq ?? session.answeredCount);
+  if (question && question.seq !== shownSeq) setShownSeq(question.seq);
+  const seq = Math.min(TOTAL_QUESTIONS, question?.seq ?? Math.max(shownSeq, session.answeredCount));
 
   return (
     // 좁은 화면에서는 진행 표시가 두 번째 줄로 내려간다(Figma는 1440 폭 한 장뿐이다).
