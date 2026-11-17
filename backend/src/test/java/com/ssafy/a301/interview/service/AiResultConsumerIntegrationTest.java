@@ -1,6 +1,7 @@
 package com.ssafy.a301.interview.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
@@ -12,7 +13,6 @@ import com.ssafy.a301.interview.repository.RedisAiResultQueue;
 import com.ssafy.a301.interview.service.AiResultService.Outcome;
 import java.time.Duration;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -60,7 +60,7 @@ class AiResultConsumerIntegrationTest {
     }
 
     @Test
-    void savedMessageIsRemovedFromProcessing() throws Exception {
+    void savedMessageIsRemovedFromProcessing() {
         when(results.handle("m1")).thenReturn(Outcome.SAVED);
         consumer.start();
 
@@ -71,7 +71,7 @@ class AiResultConsumerIntegrationTest {
     }
 
     @Test
-    void invalidMessageMovesToFailedList() throws Exception {
+    void invalidMessageMovesToFailedList() {
         when(results.handle("bad")).thenThrow(new InvalidAiResultException("형식 오류"));
         consumer.start();
 
@@ -83,7 +83,7 @@ class AiResultConsumerIntegrationTest {
     }
 
     @Test
-    void leftOverMessagesAreProcessedFirstInOrder() throws Exception {
+    void leftOverMessagesAreProcessedFirstInOrder() {
         // 지난번에 처리 도중 멈췄다: 처리 중 목록은 앞에 넣으므로 m-old가 먼저 들어온 것이다
         redis.opsForList().leftPush("ai:results:processing", "m-old");
         redis.opsForList().leftPush("ai:results:processing", "m-new");
@@ -99,7 +99,7 @@ class AiResultConsumerIntegrationTest {
     }
 
     @Test
-    void temporaryFailureIsRetriedWithSameMessage() throws Exception {
+    void temporaryFailureIsRetriedWithSameMessage() {
         when(results.handle("m1"))
                 .thenThrow(new QueryTimeoutException("DB 응답 시간 초과"))
                 .thenReturn(Outcome.SAVED);
@@ -114,7 +114,7 @@ class AiResultConsumerIntegrationTest {
     }
 
     @Test
-    void unexpectedFailureMovesToFailedListAndDoesNotBlockNext() throws Exception {
+    void unexpectedFailureMovesToFailedListAndDoesNotBlockNext() {
         // 예: 질문 글이 null이라 NOT NULL 위반. 다시 해도 같으므로 뒤의 메시지를 막지 않는다
         when(results.handle("broken"))
                 .thenThrow(new DataIntegrityViolationException("not-null 위반"));
@@ -130,11 +130,10 @@ class AiResultConsumerIntegrationTest {
         verify(results, times(1)).handle("broken");
     }
 
-    private void awaitEmpty(String key) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (redis.opsForList().size(key) > 0) {
-            assertThat(System.nanoTime()).as(key + " 비우기 대기").isLessThan(deadline);
-            Thread.sleep(20);
-        }
+    private void awaitEmpty(String key) {
+        await().alias(key + " 비우기 대기")
+                .atMost(Duration.ofSeconds(5))
+                .pollInterval(Duration.ofMillis(20))
+                .until(() -> redis.opsForList().size(key) == 0);
     }
 }

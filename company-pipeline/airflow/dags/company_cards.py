@@ -4,6 +4,8 @@
   → 확인 화면 데이터 갱신·카드 올리기
 - company_cards_full: 수동 실행. 회사별 기사 수집 → 카드 전체 생성 (프롬프트·보고서 변경, 회사 추가)
   → 확인 화면 데이터 갱신·카드 올리기
+- company_cards_classify: 수동 실행. 저장된 카드에서 분류값이 없는 항목만 채움
+  → 확인 화면 데이터 갱신·카드 올리기
 """
 
 import json
@@ -30,8 +32,8 @@ def companies() -> list[dict[str, str]]:
     return json.loads(candidates.companies_file().read_text(encoding="utf-8"))
 
 
-# 기사 묶기(임베딩)도 Ollama를 써서 같은 풀로 줄 세운다. 11곳이 동시에 몰리면
-# Ollama 임베딩이 400, 네이버 검색 API가 429를 냈다(2026-10-21 첫 실행)
+# 기사 묶기(임베딩)도 같은 풀로 줄 세운다. 여러 회사가 동시에 몰리면
+# 임베딩이 400, 네이버 검색 API가 429를 낸다
 @task(map_index_template=BY_NAME, pool="llm", **RETRY)
 def collect_news(company: dict[str, str]) -> dict[str, str]:
     print(f"{_name(company)}: 기사 {len(news.collect(company))}건")
@@ -51,6 +53,12 @@ def build_card(company: dict[str, str]) -> str:
     return str(run.build_one(company))
 
 
+# 이미 분류값이 있는 항목은 건너뛰므로 다시 시도해도 분류된 값이 변경되지 않는다
+@task(pool="llm", **RETRY)
+def fill_classification() -> list[str]:
+    return [str(path) for path in run.fill_classification()]
+
+
 # 일부 회사가 실패해도 성공한 카드로 확인 화면을 갱신한다
 @task(trigger_rule="all_done")
 def write_viewer() -> str:
@@ -64,16 +72,16 @@ def publish_cards() -> str:
 
 
 # 회사별 작업이 하나라도 실패하면 실행 전체를 실패로 표시한다. 마지막 작업(write_viewer)이
-# all_done이라 이게 없으면 카카오가 3번 다 실패해도 실행이 성공으로 보였다(2026-10-21)
+# all_done이라 이게 없으면 회사 작업이 다시 시도까지 모두 실패해도 실행이 성공으로 보인다
 @task
 def all_companies_ok() -> None:
     pass
 
 
 @dag(
-    schedule="0 13 * * *",  # 노트북이 켜져 있는 점심시간
+    schedule="0 13 * * *",
     start_date=pendulum.datetime(2026, 10, 21, tz="Asia/Seoul"),
-    catchup=False,  # 노트북이 꺼져 있던 날은 몰아서 돌리지 않는다
+    catchup=False,  # 서버가 꺼져 있던 날은 몰아서 돌리지 않는다
     tags=["company-card"],
 )
 def company_news_daily() -> None:
@@ -92,5 +100,15 @@ def company_cards_full() -> None:
     built >> [write_viewer(), publish_cards(), all_companies_ok()]
 
 
+@dag(
+    schedule=None,
+    start_date=pendulum.datetime(2026, 10, 21, tz="Asia/Seoul"),
+    tags=["company-card"],
+)
+def company_cards_classify() -> None:
+    fill_classification() >> [write_viewer(), publish_cards()]
+
+
 company_news_daily()
 company_cards_full()
+company_cards_classify()

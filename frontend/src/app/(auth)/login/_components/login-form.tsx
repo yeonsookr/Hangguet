@@ -21,13 +21,13 @@ const errorMessage = (text?: string) => (text ? { text, tone: "error" as const }
 
 export function LoginForm({
   notice,
-}: {
+}: Readonly<{
   /**
    * 카카오 로그인 · 가입이 실패하고 돌아온 상태를 읽는 자리(page가 쿠키를 읽어 Suspense 안에서 LoginNotice로 넘긴다). 문구는
    * login-notice-store에 담겨 오류 문구 자리에 보인다. 폼은 Suspense 밖에 두어 쿠키를 읽는 동안에도 입력이 사라지지 않는다.
    */
   notice?: ReactNode;
-}) {
+}>) {
   // 이메일 로그인 오류와 카카오 실패 문구는 같은 자리라, 같은 store에 담아 마지막에 온 문구 하나만 보인다.
   const formError = useLoginNoticeStore((state) => state.notice);
   const showError = useLoginNoticeStore((state) => state.show);
@@ -96,6 +96,13 @@ export function LoginForm({
             {...register("password")}
           />
         </Field>
+        {/* 기준: 사용자 결정(2026-11-08: 비밀번호 칸 바로 아래 오른쪽) · Figma [보류] S01-2 비밀번호 찾기 */}
+        <Link
+          href={ROUTES.forgotPassword}
+          className="-mt-3 self-end text-[13px] leading-normal font-semibold text-text-3"
+        >
+          비밀번호를 잊으셨나요?
+        </Link>
 
         <AnimatePresence initial={false}>
           {formError && (

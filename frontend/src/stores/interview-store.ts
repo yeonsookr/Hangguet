@@ -24,6 +24,9 @@ interface InterviewState {
   /** 오리 면접관이 감탄한(답변 제출이 시작된) 시각(performance.now). 면접관 장면이 놀람 동작을 한다. 없으면 null */
   exclaimedAt: number | null;
   exclaim: () => void;
+  /** 인상 점수 타일을 펼쳤다. 처음에는 접혀 있다(사용자 결정 2026-11-12) */
+  attitudeOpen: boolean;
+  setAttitudeOpen: (open: boolean) => void;
   openEnd: () => void;
   closeEnd: () => void;
   setAnsweredQuestion: (questionId: number | null) => void;
@@ -43,6 +46,7 @@ const initial = {
   collapsed: false,
   uiHidden: false,
   exclaimedAt: null,
+  attitudeOpen: false,
 };
 
 // 레벨업은 S06-1 · S07 · S08에서 새로고침해도 S08까지 남아야 해서 sessionStorage에 둔다(탭을 닫으면 지워진다).
@@ -54,6 +58,7 @@ export const useInterviewStore = create<InterviewState>()(
       toggleCollapsed: () => set((state) => ({ collapsed: !state.collapsed })),
       toggleUiHidden: () => set((state) => ({ uiHidden: !state.uiHidden })),
       exclaim: () => set({ exclaimedAt: performance.now() }),
+      setAttitudeOpen: (attitudeOpen) => set({ attitudeOpen }),
       openEnd: () => set({ endOpen: true }),
       closeEnd: () => set({ endOpen: false }),
       setAnsweredQuestion: (answeredQuestionId) => set({ answeredQuestionId }),
@@ -71,6 +76,7 @@ export const useInterviewStore = create<InterviewState>()(
                 collapsed: initial.collapsed,
                 uiHidden: initial.uiHidden,
                 exclaimedAt: initial.exclaimedAt,
+                attitudeOpen: initial.attitudeOpen,
               }
             : initial,
         ),

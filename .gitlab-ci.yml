@@ -17,23 +17,25 @@ variables:
       - "mock"
     description: "개발 서버 FE가 볼 API (be: 실제 BE, mock: 목 서버). develop 수동 실행의 fe-deploy에 적용됩니다."
 
-# MR 파이프라인, develop push · 수동 실행 파이프라인, master push 파이프라인만 만듭니다.
+# MR 파이프라인, develop push · 수동 실행 · 스케줄 파이프라인, master push 파이프라인만 만듭니다.
 # - MR: 규칙 검사 · 빌드 · 테스트 · 소나큐브
 # - develop push(MR 병합): 목 서버·개발 서버 배포만 돕니다. 검사는 MR에서 끝냈으므로 다른 잡은 rules에서 뺍니다.
 #   개발 서버 FE가 볼 API를 바꾸는 버튼(fe-use-mock·fe-use-be)도 여기에 생깁니다.
 # - develop 수동 실행(Build > Pipelines > Run pipeline): 개발 서버 FE만 다시 빌드·실행합니다(fe-deploy).
+# - develop 스케줄(Build > Pipeline schedules, 매일 9시 KST): BE · FE · AI 빌드 · 테스트 · 소나큐브 정기 분석만 돕니다.
 # - master push(Release MR 병합): 운영 이미지 빌드(prod-build)가 돌고, 운영 배포(prod-deploy)는 ▶ 버튼으로 남습니다.
 workflow:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
     - if: '$CI_PIPELINE_SOURCE == "web" && $CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == "develop"'
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $RELEASE_BRANCH'
 
 # 모든 잡은 이 프로젝트에 할당한 러너(태그 s15p31a301)에서만 돕니다.
 # 지금은 yobi-mini-pc-runner(#2163)와 데일밴드 CI/CD 러너(#1940) 중 비어 있는 쪽이 가져갑니다.
 # 배포 잡(목 서버·개발 서버)과 운영 이미지 빌드만 예외로 미니PC의 배포 전용 러너(태그 a301-mock-deploy)에서 돕니다.
-# 운영 배포는 Lightsail의 protected 러너(태그 a301-prod)에서 돕니다.
+# 운영 배포는 SSAFY EC2의 protected 러너(태그 a301-prod)에서 돕니다.
 # 같은 MR에 새 커밋이 올라오면 이전 파이프라인은 취소해도 됩니다.
 default:
   tags:
@@ -149,6 +151,9 @@ commit-message:
 ### 빌드·테스트·소나큐브 분석 ###
 # 파트 폴더나 이 파일이 바뀐 MR에서만 해당 파트 잡이 돕니다.
 # develop push 파이프라인에서는 돌지 않습니다.
+# 예외: develop 스케줄 파이프라인(매일 9시 소나큐브 정기 분석)에서는 BE · FE · AI의 빌드 · 테스트 · 소나큐브가 모두 돕니다.
+#   소나 잡이 테스트 잡의 커버리지 리포트를 받아야 해서 빌드 · 테스트도 함께 돌립니다.
+#   Pact · 목 서버 · 회사 카드 파이프라인 · 배포 잡은 스케줄에서 돌지 않습니다.
 # 순서: build(format·lint·빌드) → test(테스트·커버리지) → sonar(분석 결과 업로드)
 # SonarQube 서버 주소와 토큰은 GitLab CI/CD Variables의 SONAR_HOST_URL, SONAR_TOKEN에서 주입합니다.
 # 프로젝트는 파트마다 따로 둡니다: A301-be, A301-fe, A301-ai
@@ -156,6 +161,7 @@ commit-message:
 # 파트별 실행 조건
 .be-rules:
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -164,6 +170,7 @@ commit-message:
 
 .fe-rules:
   rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -206,8 +213,20 @@ commit-message:
 # rules 안에서 when: manual을 쓰면 allow_failure 기본값이 false가 되어
 # 버튼을 누르기 전까지 파이프라인이 끝나지 않으므로 allow_failure: true를 함께 적습니다.
 # 병합 전에 버튼을 누르면 분석이 끝날 때까지 파이프라인이 다시 running이 되어 병합을 기다려야 합니다.
+# 예외: develop 스케줄 파이프라인(매일 9시 KST)에서는 버튼 없이 자동으로 돌아 develop 전체를 분석합니다.
+#   MR 정보가 없으므로 Mattermost 알림에 정기 분석임을 표시하도록 SONAR_MR_* 변수를 채웁니다.
+#   소나 잡은 이 변수가 비어 있으면(MR 파이프라인) CI_MERGE_REQUEST_* 값을 씁니다.
+.sonar-schedule-rules:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      variables:
+        SONAR_MR_TITLE: "정기 분석 (develop)"
+        SONAR_MR_URL: "$CI_PIPELINE_URL"
+        SONAR_AUTHOR: "스케줄"
+
 .be-sonar-rules:
   rules:
+    - !reference [.sonar-schedule-rules, rules]
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -218,6 +237,7 @@ commit-message:
 
 .fe-sonar-rules:
   rules:
+    - !reference [.sonar-schedule-rules, rules]
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -228,6 +248,7 @@ commit-message:
 
 .ai-sonar-rules:
   rules:
+    - !reference [.sonar-schedule-rules, rules]
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -240,6 +261,7 @@ commit-message:
 # - 분석 결과를 업로드하면 잡은 바로 끝납니다. 품질 게이트 판정은 서버가 따로 처리하고,
 #   판정이 끝나면 SonarQube Webhook이 Mattermost로 결과를 알립니다.
 #   알림에 어느 MR의 결과인지 표시하도록 sonar.analysis.* 속성으로 MR 정보를 함께 보냅니다.
+#   스케줄 파이프라인에서는 .sonar-schedule-rules가 채운 SONAR_MR_* 값(정기 분석 · 파이프라인 링크)을 대신 보냅니다.
 # - 미니PC에서 도는 서버가 꺼져 있어도 MR이 막히지 않도록 실패를 허용합니다.
 # - New Code(최근 30일) 판정에 git blame이 필요해 전체 이력을 받습니다.
 # - 이미지에 Java가 있어 스캐너가 서버에서 JRE를 내려받지 않게 합니다(sonar.scanner.skipJreProvisioning).
@@ -394,9 +416,9 @@ be-sonar:
       -Dsonar.projectName=A301-be
       -Dsonar.scanner.skipJreProvisioning=true
       -Dsonar.analysis.mrIid="$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.mrTitle="$CI_MERGE_REQUEST_TITLE"
-      -Dsonar.analysis.mrUrl="$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.author="$GITLAB_USER_NAME"
+      -Dsonar.analysis.mrTitle="${SONAR_MR_TITLE:-$CI_MERGE_REQUEST_TITLE}"
+      -Dsonar.analysis.mrUrl="${SONAR_MR_URL:-$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID}"
+      -Dsonar.analysis.author="${SONAR_AUTHOR:-$GITLAB_USER_NAME}"
 
 ## MOCK ##
 
@@ -504,6 +526,7 @@ mock-deploy:
 #   앱 S3 키 AWS_ACCESS_KEY_ID·AWS_SECRET_ACCESS_KEY도 Variables에서 받아 BE에 넘깁니다(없으면 프로필 사진 API만 실패합니다).
 #   카카오 키 KAKAO_CLIENT_ID·KAKAO_CLIENT_SECRET도 Variables에서 받아 BE에 넘기고, KAKAO_CLIENT_ID는 FE에도 넘깁니다
 #   (없으면 카카오 로그인 · 계정 연결 · 연습 알림 켜기만 안 됩니다).
+#   비밀번호 찾기 메일 계정 MAIL_USERNAME·MAIL_PASSWORD도 Variables에서 받아 BE에 넘깁니다(없으면 메일만 보내지 않습니다).
 # - 배포 후 헬스체크가 UP이 아니면 잡을 실패시킵니다.
 # - 롤백: Deployments > Environments > dev/be·dev/fe·dev/ai·dev/ai-agent·dev/ai-analysis·dev/ai-plan·dev/ai-recording·dev/admin·dev/monitoring에서 이전 배포를 Re-deploy 합니다.
 
@@ -686,6 +709,7 @@ ai-deploy:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       changes:
         - ai/**/*
+        - shared/**/*
         - deploy/dev/compose.yml
     - !reference [.dev-redeploy-button, rules]
   variables:
@@ -782,10 +806,11 @@ monitoring-deploy:
 ai-agent-deploy:
   extends: .dev-deploy
   rules:
-    # 재시작하면 진행 중인 면접에서 면접관이 빠지므로 AI 코드나 앱 Compose가 바뀔 때만 자동으로 돈다
+    # 재시작하면 진행 중인 면접에서 면접관이 퇴장하므로 AI 코드·AI가 사용하는 공용 패키지(shared/)·앱 Compose가 변경될 때만 자동으로 실행된다
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       changes:
         - ai/**/*
+        - shared/**/*
         - deploy/dev/compose.yml
     - !reference [.dev-redeploy-button, rules]
   before_script:
@@ -805,6 +830,7 @@ ai-analysis-deploy:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       changes:
         - ai/**/*
+        - shared/**/*
         - deploy/dev/compose.yml
     - !reference [.dev-redeploy-button, rules]
   before_script:
@@ -909,7 +935,7 @@ admin-deploy:
 
 ## 운영 서버 ##
 
-# 운영 서버 Lightsail 배포 (deploy/prod, 이해준/deploy_plan 8장)
+# 운영 서버(SSAFY EC2) 배포 (deploy/prod, 이해준/deploy_plan 8장)
 # - master 병합(Release MR) → prod-build가 자동으로 이미지 4개(be · fe · ai · admin)를 빌드해 Docker Hub에 올립니다.
 #   태그: hanggeut/a301:<서비스>-<커밋 짧은 SHA>. AI 이미지 하나를 HTTP · 에이전트 · 분석 작업자가 같이 씁니다.
 # - prod-deploy는 ▶ 버튼으로 돕니다(배포 계획 8.1 [결정]). 배포하면 에이전트 · LiveKit이 다시 떠 진행 중인 면접이 끊길 수 있어
@@ -949,21 +975,23 @@ prod-build:
       trap 'docker logout >/dev/null 2>&1 || true; rm -rf "$DOCKER_CONFIG"' EXIT
       printf '%s' "$DOCKERHUB_PUSH_TOKEN" | docker login -u "$DOCKERHUB_USER" --password-stdin >/dev/null
       for SVC in be fe ai admin; do
+        EXTRA_CONTEXT=""
         case "$SVC" in
           be) CONTEXT="backend" ;;
           fe) CONTEXT="frontend" ;;
-          ai) CONTEXT="ai" ;;
+          # AI 이미지는 공용 패키지(shared/)를 추가 빌드 컨텍스트로 전달한다(ai/Dockerfile)
+          ai) CONTEXT="ai"; EXTRA_CONTEXT="--build-context shared=shared" ;;
           admin) CONTEXT="admin" ;;
         esac
         IMAGE="${DOCKERHUB_REPO}:${SVC}-${IMAGE_TAG}"
         echo "== ${IMAGE} (${CONTEXT}/)"
-        docker build --pull -t "$IMAGE" "$CONTEXT"
+        docker build --pull $EXTRA_CONTEXT -t "$IMAGE" "$CONTEXT"
         docker push "$IMAGE"
         docker rmi "$IMAGE" >/dev/null
       done
       echo "OK: 운영 이미지 ${IMAGE_TAG} 4개를 올렸습니다. prod-deploy ▶ 버튼으로 배포합니다."
 
-# 운영 배포: Lightsail protected 러너에서 deploy/prod/deploy.sh를 실행합니다.
+# 운영 배포: SSAFY EC2 protected 러너에서 deploy/prod/deploy.sh를 실행합니다.
 # 누르지 않아도 파이프라인은 통과합니다. 한 번에 하나만 돕니다(resource_group prod-deploy).
 prod-deploy:
   extends: .prod
@@ -1072,9 +1100,9 @@ fe-sonar:
       -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
       -Dsonar.sourceEncoding=UTF-8
       -Dsonar.analysis.mrIid="$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.mrTitle="$CI_MERGE_REQUEST_TITLE"
-      -Dsonar.analysis.mrUrl="$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.author="$GITLAB_USER_NAME"
+      -Dsonar.analysis.mrTitle="${SONAR_MR_TITLE:-$CI_MERGE_REQUEST_TITLE}"
+      -Dsonar.analysis.mrUrl="${SONAR_MR_URL:-$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID}"
+      -Dsonar.analysis.author="${SONAR_AUTHOR:-$GITLAB_USER_NAME}"
 
 ## AI ##
 
@@ -1085,6 +1113,10 @@ fe-sonar:
 # 운영 이미지(ai/Dockerfile)와 같은 Debian apt의 ffmpeg라 시험한 버전과 운영 버전이 같습니다.
 ai-test:
   rules:
+    # develop 스케줄(소나큐브 정기 분석)은 전체 커버리지를 재도록 ffmpeg까지 설치합니다.
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      variables:
+        INSTALL_FFMPEG: "1"
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
@@ -1094,8 +1126,10 @@ ai-test:
         - .gitlab-ci.yml
       variables:
         INSTALL_FFMPEG: "1"
+    # 공용 패키지(shared/)가 변경되면 그 패키지를 사용하는 AI 코드도 검사합니다
     - changes:
         - ai/**/*
+        - shared/**/*
   stage: test
   image: python:3.13-slim
   needs: []
@@ -1153,19 +1187,20 @@ ai-sonar:
       -Dsonar.python.coverage.reportPaths=coverage.xml
       -Dsonar.sourceEncoding=UTF-8
       -Dsonar.analysis.mrIid="$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.mrTitle="$CI_MERGE_REQUEST_TITLE"
-      -Dsonar.analysis.mrUrl="$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID"
-      -Dsonar.analysis.author="$GITLAB_USER_NAME"
+      -Dsonar.analysis.mrTitle="${SONAR_MR_TITLE:-$CI_MERGE_REQUEST_TITLE}"
+      -Dsonar.analysis.mrUrl="${SONAR_MR_URL:-$CI_MERGE_REQUEST_PROJECT_URL/-/merge_requests/$CI_MERGE_REQUEST_IID}"
+      -Dsonar.analysis.author="${SONAR_AUTHOR:-$GITLAB_USER_NAME}"
 
 ## 회사 카드 파이프라인 ##
 
-# company-pipeline/(회사 카드 파이프라인)이나 이 파일이 바뀐 MR에서만 돕니다.
+# company-pipeline/(회사 카드 파이프라인), 파이프라인이 사용하는 공용 패키지 shared/, 이 파일이 변경된 MR에서만 돕니다.
 .pipeline-rules:
   rules:
     - if: '$CI_PIPELINE_SOURCE != "merge_request_event"'
       when: never
     - changes:
         - company-pipeline/**/*
+        - shared/**/*
         - .gitlab-ci.yml
 
 # ai-test와 같은 방식: 검사(ruff·mypy)와 테스트(pytest)를 한 잡에서 돌립니다.
@@ -1194,6 +1229,10 @@ pipeline-test:
     - uv run ruff format --check .
     - uv run ruff check .
     - uv run mypy
+    # 공용 패키지(shared/) 자체 검사. 검사 규칙은 shared/pyproject.toml을 따릅니다.
+    - uv run ruff format --check ../shared
+    - uv run ruff check ../shared
+    - uv run mypy --config-file ../shared/pyproject.toml ../shared/company_taxonomy
     - uv run pytest --junitxml=junit.xml
   artifacts:
     when: always
@@ -1202,7 +1241,7 @@ pipeline-test:
     expire_in: 1 day
 
 # 교보재 EC2 배포 (company-pipeline/airflow/docker-compose.yaml)
-# - develop에 company-pipeline/ 변경이 병합되면 EC2의 배포 전용 러너(shell executor, 태그 a301-pipeline-deploy, Protected)가
+# - develop에 company-pipeline/이나 공용 패키지(shared/) 변경이 병합되면 EC2의 배포 전용 러너(shell executor, 태그 a301-pipeline-deploy, Protected)가
 #   EC2 Docker로 직접 띄운다. 공식 이미지(Airflow·Postgres·MinIO)에 코드 폴더를 연결하므로 이미지는 빌드하지 않는다.
 # - 코드만 /opt/a301-pipeline으로 덮어쓴다. API 키(.env)와 수집 데이터(pipeline/data)·로그는 서버에만 있고 지우지 않는다.
 #   .env는 처음 한 번 서버에 직접 둔다(박다빈/deploy_plan 3.3).
@@ -1221,6 +1260,7 @@ pipeline-deploy:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
       changes:
         - company-pipeline/**/*
+        - shared/**/*
   environment:
     name: pipeline
   variables:
@@ -1231,7 +1271,10 @@ pipeline-deploy:
     - 'test -f "$DEPLOY_DIR/.env" || { echo "FAIL: ${DEPLOY_DIR}/.env 가 없습니다. 서버에 먼저 두세요."; exit 1; }'
     # 코드만 덮어씁니다. 제외한 경로는 --delete 대상에서도 빠집니다.
     - rsync -a --delete --exclude .env --exclude pipeline/data/ --exclude airflow/logs/ --exclude __pycache__/
-      company-pipeline/pipeline company-pipeline/airflow "$DEPLOY_DIR/"
+      company-pipeline/pipeline company-pipeline/airflow shared "$DEPLOY_DIR/"
+    # 공용 패키지는 서버에서 $DEPLOY_DIR/shared에 있어 compose 파일 기준 상대 경로가 로컬(../../shared)과 다르다.
+    # compose가 읽는 airflow/.env에 서버 경로를 기록한다(위 rsync의 --exclude .env로 지워지지 않는다)
+    - echo 'COMPANY_TAXONOMY_DIR=../shared/company_taxonomy' > "$DEPLOY_DIR/airflow/.env"
     - mkdir -p "$DEPLOY_DIR/pipeline/data" "$DEPLOY_DIR/airflow/logs"
     # 컨테이너 안 Airflow는 uid 50000으로 로그·카드를 씁니다. 러너 계정으로는 소유자를 못 바꿔 컨테이너로 바꿉니다.
     - docker run --rm -v "$DEPLOY_DIR:/d" alpine:3.22 chown -R 50000:0 /d/pipeline/data /d/airflow/logs

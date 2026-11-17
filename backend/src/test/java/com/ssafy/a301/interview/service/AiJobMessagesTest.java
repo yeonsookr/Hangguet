@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ssafy.a301.application.domain.Application;
+import com.ssafy.a301.application.domain.ApplicationClaim;
 import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.company.domain.Company;
 import com.ssafy.a301.company.domain.CompanyCard;
+import com.ssafy.a301.group.domain.InterviewGroup;
+import com.ssafy.a301.group.domain.JobCategory;
 import com.ssafy.a301.interview.domain.AiJob;
 import com.ssafy.a301.interview.domain.Answer;
 import com.ssafy.a301.interview.domain.AnswerImpressions;
@@ -20,6 +23,7 @@ import com.ssafy.a301.interview.domain.InterviewSession;
 import com.ssafy.a301.interview.domain.Persona;
 import com.ssafy.a301.interview.domain.PlanClaim;
 import com.ssafy.a301.interview.domain.PlanQuestion;
+import com.ssafy.a301.interview.domain.QuestionPoolItem;
 import com.ssafy.a301.interview.domain.SttGap;
 import com.ssafy.a301.interview.repository.InterviewPlanRepository;
 import com.ssafy.a301.user.domain.User;
@@ -72,9 +76,10 @@ class AiJobMessagesTest {
                         Map.entry("persona", "DEVIL"));
     }
 
-    // 기준: AI 명세 1.3·8장(PLAN만 면접에 남긴 회사 카드를 그대로 담는다. SCORE_ANSWER·EVALUATE에는 아직 담지 않는다)
+    // 기준: AI 명세 1.3·8장(PLAN·EVALUATE는 면접에 남긴 같은 회사 카드를 그대로 담고, 카드가 없으면 넣지 않는다. SCORE_ANSWER에는 담지
+    // 않는다)
     @Test
-    void planMessageHasCompanyCardOfSession() {
+    void planAndEvaluateMessagesHaveSameCompanyCardOfSession() {
         Map<String, Object> card =
                 Map.of(
                         "corp_code",
@@ -88,6 +93,14 @@ class AiJobMessagesTest {
                 .containsEntry("companyCard", card);
         assertThat(messages.of(withId(AiJob.scoreAnswer(session.getId(), answer.getId()))))
                 .doesNotContainKey("companyCard");
+        assertThat(messages.of(withId(AiJob.evaluate(session.getId()))))
+                .containsEntry("companyCard", card);
+    }
+
+    @Test
+    void evaluateMessageOfSessionWithoutCompanyCardHasNoCard() {
+        InterviewSession session = plannedSession(InterviewMode.CHAT);
+
         assertThat(messages.of(withId(AiJob.evaluate(session.getId()))))
                 .doesNotContainKey("companyCard");
     }
@@ -291,7 +304,7 @@ class AiJobMessagesTest {
                 .containsEntry("mode", "CHAT")
                 .containsEntry("persona", "DEVIL")
                 .containsEntry("coverLetterItems", COVER_LETTER_ITEMS)
-                .containsEntry("claims", List.of(new PlanClaim("c1", "주장", "NUMBER", 1)));
+                .containsEntry("claims", List.of(new PlanClaim("c1", "주장", "NUMBER", 1, null)));
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> answered = (List<Map<String, Object>>) message.get("answers");
         assertThat(answered)
@@ -352,16 +365,19 @@ class AiJobMessagesTest {
     @Test
     void mergeRecordingMessageHasTrackAndResultLocations() {
         InterviewSession session = newSession(InterviewMode.VIDEO);
+        // 원본 위치는 마지막 시작 시도의 시각(밀리초까지)으로 나뉜다
+        session.start(OffsetDateTime.parse("2026-11-10T10:00:00.123456+09:00"));
+        em.flush();
 
         assertThat(messages.of(withId(AiJob.mergeRecording(session.getId()))))
                 .containsEntry("jobType", "MERGE_RECORDING")
-                .containsEntry("rawPrefix", "recordings/raw/" + session.getId() + "/")
+                .containsEntry("rawPrefix", "recordings/raw/" + session.getId() + "/1794272400123/")
                 .containsEntry("objectKey", "recordings/" + session.getId() + ".mp4")
                 .doesNotContainKey("persona");
 
         InterviewSession chat = newSession(InterviewMode.CHAT);
-        assertThatThrownBy(() -> messages.of(withId(AiJob.mergeRecording(chat.getId()))))
-                .isInstanceOf(IllegalStateException.class);
+        AiJob chatMerge = withId(AiJob.mergeRecording(chat.getId()));
+        assertThatThrownBy(() -> messages.of(chatMerge)).isInstanceOf(IllegalStateException.class);
     }
 
     // 기준: AI 명세 1.3 persona(면접을 만들 때 고른 면접관)
@@ -379,13 +395,90 @@ class AiJobMessagesTest {
                 .containsEntry("persona", persona.name());
     }
 
+    // 기준: AI 명세 1.3(주장 추출은 지원서 단위라 sessionId 대신 applicationId) · 2장 STEP 01(회사명 · 직무 · 자기소개서만 입력)
+    @Test
+    void extractClaimsMessageHasApplicationInsteadOfSession() {
+        InterviewSession session = newSession(InterviewMode.CHAT);
+        long applicationId = session.getApplication().getId();
+
+        assertThat(messages.of(withId(AiJob.extractClaims(applicationId))))
+                .containsExactly(
+                        Map.entry("jobType", "EXTRACT_CLAIMS"),
+                        Map.entry("jobId", JOB_ID.toString()),
+                        Map.entry("applicationId", applicationId),
+                        Map.entry("requestedAt", "2026-10-22T14:03:13+09:00"),
+                        Map.entry("companyName", "○○전자"),
+                        Map.entry("jobTitle", "백엔드 개발자"),
+                        Map.entry("coverLetterItems", COVER_LETTER_ITEMS));
+        AiJob ofMissingApplication = withId(AiJob.extractClaims(-1L));
+        assertThatThrownBy(() -> messages.of(ofMissingApplication))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    // 기준: AI 명세 2장(개인 면접의 PLAN은 저장된 지원서 주장을 저장한 순서대로 claims로 담는다. 그룹 면접은 생략)
+    @Test
+    void planMessageHasSavedClaimsOnlyForPersonalInterview() {
+        InterviewSession personal = newSession(InterviewMode.CHAT);
+        saveClaims(personal.getApplication());
+        InterviewSession group = groupSession();
+        saveClaims(group.getApplication());
+
+        assertThat(messages.of(withId(AiJob.plan(personal.getId()))))
+                .containsEntry(
+                        "claims",
+                        List.of(
+                                new PlanClaim(
+                                        "c1", "응답 시간을 40% 줄였다", "NUMBER", 4, List.of("실행·성과")),
+                                new PlanClaim("c2", "갈등을 조율했다", "EXPERIENCE", 7, List.of())));
+        assertThat(messages.of(withId(AiJob.plan(group.getId()))))
+                .doesNotContainKey("claims")
+                .containsEntry("questionCount", InterviewPlan.GROUP_QUESTION_COUNT);
+    }
+
+    // 기준: AI 명세 2장(개인 면접 PLAN의 askedQuestions는 같은 지원서 · 같은 면접관에서 출제한 보관함 질문. 없으면 생략) · 전환
+    // 호환(claimIds의 첫 id를 claimId에도)
+    @Test
+    void planMessageHasAskedPoolQuestionsOfSameApplicationAndPersona() {
+        InterviewSession session = newSession(InterviewMode.CHAT);
+        Application application = session.getApplication();
+        poolItem(application, Persona.DEVIL, "출제1", List.of("c1")).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "주장 없는 질문", null).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "빈 주장 목록", List.of()).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "출제하지 않은 질문", List.of("c1"));
+        poolItem(application, Persona.COFFEE_CHAT, "다른 면접관", List.of("c1")).markUsed(CREATED_AT);
+        poolItem(application, Persona.DEVIL, "출제2", List.of("c2", "c3")).markUsed(CREATED_AT);
+        em.flush();
+
+        assertThat(messages.of(withId(AiJob.plan(session.getId()))))
+                .containsEntry(
+                        "askedQuestions",
+                        List.of(
+                                Map.of(
+                                        "content",
+                                        "출제1",
+                                        "claimIds",
+                                        List.of("c1"),
+                                        "claimId",
+                                        "c1"),
+                                Map.of(
+                                        "content",
+                                        "출제2",
+                                        "claimIds",
+                                        List.of("c2", "c3"),
+                                        "claimId",
+                                        "c2")));
+        assertThat(messages.of(withId(AiJob.plan(newSession(InterviewMode.CHAT).getId()))))
+                .doesNotContainKey("askedQuestions");
+    }
+
     @Test
     void jobWithoutPlanCannotBeSent() {
         InterviewSession session = newSession(InterviewMode.CHAT);
 
-        assertThatThrownBy(() -> messages.of(withId(AiJob.evaluate(session.getId()))))
-                .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> messages.of(withId(AiJob.plan(-1L))))
+        AiJob evaluate = withId(AiJob.evaluate(session.getId()));
+        assertThatThrownBy(() -> messages.of(evaluate)).isInstanceOf(IllegalStateException.class);
+        AiJob planOfMissingSession = withId(AiJob.plan(-1L));
+        assertThatThrownBy(() -> messages.of(planOfMissingSession))
                 .isInstanceOf(IllegalStateException.class);
     }
 
@@ -427,6 +520,58 @@ class AiJobMessagesTest {
                 .executeUpdate();
     }
 
+    // 주장 추출 결과(claims.extracted)로 저장한 것처럼 넣는다
+    private QuestionPoolItem poolItem(
+            Application application, Persona persona, String content, List<String> claimIds) {
+        QuestionPoolItem item =
+                new QuestionPoolItem(
+                        application,
+                        persona,
+                        new PlanQuestion(1, content, "기준", claimIds, null, null),
+                        "plan-v8",
+                        "gms-test");
+        em.persist(item);
+        return item;
+    }
+
+    private void saveClaims(Application application) {
+        em.persist(
+                new ApplicationClaim(
+                        application,
+                        new PlanClaim("c1", "응답 시간을 40% 줄였다", "NUMBER", 4, List.of("실행·성과")),
+                        "extract-claims-v1",
+                        "gms-test"));
+        em.persist(
+                new ApplicationClaim(
+                        application,
+                        new PlanClaim("c2", "갈등을 조율했다", "EXPERIENCE", 7, List.of()),
+                        "extract-claims-v1",
+                        "gms-test"));
+        em.flush();
+    }
+
+    private InterviewSession groupSession() {
+        User host = new User("job-msg-" + UUID.randomUUID() + "@example.com", "hash", "방장");
+        em.persist(host);
+        InterviewGroup group =
+                new InterviewGroup(
+                        host,
+                        InterviewMode.CHAT,
+                        Persona.DEVIL,
+                        JobCategory.DEVELOPMENT,
+                        2,
+                        UUID.randomUUID().toString().substring(0, 6));
+        em.persist(group);
+        Application application = new Application(host, "○○전자", "백엔드 개발자");
+        em.persist(application);
+        InterviewSession session =
+                InterviewSession.ofGroup(
+                        host, application, null, Persona.DEVIL, InterviewMode.CHAT, group.getId());
+        em.persist(session);
+        em.flush();
+        return session;
+    }
+
     private InterviewSession plannedSession(InterviewMode mode) {
         return plannedSession(mode, Persona.DEVIL);
     }
@@ -454,10 +599,17 @@ class AiJobMessagesTest {
         plans.save(
                 new InterviewPlan(
                         session.getId(),
-                        List.of(new PlanClaim("c1", "주장", "NUMBER", 1)),
+                        List.of(new PlanClaim("c1", "주장", "NUMBER", 1, null)),
                         IntStream.rangeClosed(1, 5)
                                 .mapToObj(
-                                        seq -> new PlanQuestion(seq, "질문" + seq, "기준" + seq, "c1"))
+                                        seq ->
+                                                new PlanQuestion(
+                                                        seq,
+                                                        "질문" + seq,
+                                                        "기준" + seq,
+                                                        List.of("c1"),
+                                                        null,
+                                                        null))
                                 .toList(),
                         "plan-v1",
                         "gms-test"));

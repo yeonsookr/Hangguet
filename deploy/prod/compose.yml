@@ -1,13 +1,11 @@
-# 운영 서버 Lightsail 배포 (이해준/deploy_plan)
+# 운영 서버(SSAFY EC2) 배포 (이해준/deploy_plan)
 # 개발 서버(deploy/dev/compose.yml)와 같은 이름 · 같은 환경 변수로 띄우고, 이미지 출처와 키 값만 다르다.
-# CI(prod-deploy)가 Lightsail 러너에서 실행한다. 수동 실행: 레포 루트에서
+# CI(prod-deploy)가 SSAFY EC2 러너에서 실행한다. 수동 실행: 레포 루트에서
 #   IMAGE_TAG=<커밋 SHA> <비밀값들> <설정 해시들> docker compose -f deploy/prod/compose.yml up -d
 #   설정 해시까지 맞춰 넣어야 하므로 서버에서는 deploy.sh로 띄운다(deploy/prod/README.md 「배포」)
 # 외부 주소: https://hangguet.co.kr (FE), wss://rtc.hangguet.co.kr (LiveKit 시그널링), https://grafana.hangguet.co.kr
 # 외부 요청 경로: 서버 443 → a301-prod-nginx(도메인 이름으로 나눔) → FE · BE · 관리 페이지 · a301-prod-livekit:7880 · a301-prod-grafana:3000,
-#   turn.hangguet.co.kr은 a301-prod-livekit:443(TURN/TLS). Cloudflare는 DNS만 쓴다(프록시 끔, 배포 계획 5.1).
-#   전환 기간에는 Cloudflare Tunnel(a301-prod-cloudflared) → a301-prod-nginx:80 · a301-prod-livekit:7880 · a301-prod-grafana:3000 길도 남아 있다.
-#   Tunnel의 호스트 이름 → 컨테이너 주소 연결은 Cloudflare 대시보드에 있다. DNS를 서버 IP로 바꾼 뒤 cloudflared와 함께 지운다.
+#   turn.hangguet.co.kr은 a301-prod-livekit:443(TURN/TLS). Cloudflare는 DNS만 쓴다(프록시 · Tunnel 없음, 배포 계획 5.1).
 #
 # 네트워크: 프로젝트 전용 네트워크(a301-prod) 하나. 바깥에 여는 포트는 Nginx의 웹(80 · 443)과 LiveKit의 미디어 · TURN 포트뿐이다(배포 계획 5.2).
 #   Docker가 연 포트는 ufw를 거치지 않으므로, 나머지는 ports를 쓰지 않거나 127.0.0.1에만 연다.
@@ -188,8 +186,12 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       GOOGLE_REDIRECT_URIS: https://hangguet.co.kr/oauth/google/callback
-    # 힙(512MB)을 다 쓰면 메타스페이스 · 코드 캐시 · 스레드까지 약 1.06GB를 쓴다(10/27 로컬 실측, 운영과 같은 SerialGC).
-    # 768m에서는 부하만으로 90%에 닿아 강제 종료될 수 있어 여유를 두고 올렸다(배포 계획 3.2)
+      # 비밀번호 찾기 메일(API 명세 1.8, Gmail SMTP). 팀 Gmail 계정 · 앱 비밀번호이고 개발과 같다. 없으면 메일을 보내지 않고 경고만 남긴다
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      # 재설정 메일의 링크가 여는 FE 화면. 이 서버의 FE 주소다
+      PASSWORD_RESET_URL: https://hangguet.co.kr/password-reset
+    # 힙(512MB)을 다 쓰면 메타스페이스 · 코드 캐시 · 스레드까지 약 1.06GB를 써서 여유를 둔다(배포 계획 3.2)
     mem_limit: 1280m
     networks:
       - internal
@@ -225,7 +227,7 @@ services:
       <<: [*livekit-env, *gms-env]
       LIVEKIT_AGENT_NAME: a301-interviewer
       SONIOX_API_KEY: ${SONIOX_API_KEY:?SONIOX_API_KEY CI/CD variable is required}
-      SONIOX_STT_MODEL: ${SONIOX_STT_MODEL:-stt-rt-v5}
+      SONIOX_STT_MODEL: ${SONIOX_STT_MODEL:-stt-rt-v6}
       # 질문 음성(TTS). 없으면 질문 글로만 진행한다
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
       # 답변 리액션(Jev). 없으면 리액션 없이 진행한다
@@ -328,7 +330,7 @@ services:
     labels:
       a301.config-hash: ${A301_NGINX_CONFIG_HASH:?A301_NGINX_CONFIG_HASH is set by deploy.sh}
     restart: unless-stopped
-    # LiveKit이 443을 쓰지 않게 바뀐 뒤에 뜬다. 예전 LiveKit이 서버 443을 쥐고 있을 때 먼저 뜨면 포트가 겹쳐 실패한다
+    # LiveKit 다음에 띄운다. LiveKit이 서버 443을 쥐고 있는 동안 먼저 뜨면 포트가 겹쳐 실패한다
     depends_on:
       a301-prod-livekit:
         condition: service_started
@@ -337,7 +339,7 @@ services:
       net.mptcp.enabled: "0"
     ports:
       - "443:443/tcp"     # 웹 HTTPS + TURN/TLS(SNI로 나눔)
-      - "80:8080/tcp"     # http → https. 컨테이너 80(Tunnel 입구)은 서버에 연결하지 않는다
+      - "80:8080/tcp"     # http → https. 컨테이너 80은 아래 healthcheck 전용(루프백)이라 서버에 연결하지 않는다
     volumes:
       # stream 블록이 필요해 conf.d가 아니라 nginx.conf 전체를 바꾼다
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
@@ -353,27 +355,15 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    # 64m → 256m: Cloudflare를 뺀 뒤 HTTPS를 Nginx가 직접 풀어 연결마다 수십 KB를 쓴다.
+    # HTTPS를 Nginx가 직접 풀어 연결마다 수십 KB를 쓴다.
     # 연결 한도만 올리면 사람이 몰릴 때 메모리 상한에 걸려 Nginx가 강제 종료될 수 있다(배포 계획 3.2)
     mem_limit: 256m
     networks:
       - internal
     logging: *logging
 
-  # Cloudflare Tunnel(a301-prod). 바깥으로 나가는 연결만 쓴다
-  a301-prod-cloudflared:
-    image: cloudflare/cloudflared:2026.10.3
-    container_name: a301-prod-cloudflared
-    restart: unless-stopped
-    command: ["tunnel", "--no-autoupdate", "run"]
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN CI/CD variable is required}
-    mem_limit: 64m
-    networks:
-      - internal
-    logging: *logging
-
-  # 미디어 서버 + TURN(배포 계획 4.1 · 4.2). 설정은 livekit.yaml, 키는 환경 변수 LIVEKIT_KEYS
+  # 미디어 서버 + TURN(배포 계획 4.1 · 4.2). 설정은 livekit.yaml, 키는 환경 변수 LIVEKIT_KEYS.
+  # 참가자 입장 · 퇴장 웹훅을 a301-prod-be로 보낸다(livekit.yaml webhook, 키 이름은 deploy.sh가 채운다)
   a301-prod-livekit:
     image: livekit/livekit-server:v1.13.10
     container_name: a301-prod-livekit
@@ -386,13 +376,12 @@ services:
         condition: service_healthy
     environment:
       LIVEKIT_KEYS: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY CI/CD variable is required}: ${LIVEKIT_API_SECRET:?LIVEKIT_API_SECRET CI/CD variable is required}"
-      # livekit.yaml의 redis.password를 덮어쓴다(livekit-server v1.13.10 redis-password 플래그, 11/06 테스트 서버에서 확인)
+      # livekit.yaml의 redis.password를 덮어쓴다(livekit-server redis-password 플래그)
       REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD CI/CD variable is required}
     # MPTCP 끄기(배포 계획 5.2). 바깥에 열린 컨테이너(Nginx · LiveKit)만 둔다.
-    # 왜: 커널 TCP 취약점 CVE-2026-98432(원격 코드 실행, MPTCP 리스너에서 시연됨)의 수정 커널이 아직 정식 업데이트에 없다(11/06).
-    #     LiveKit(Go)은 MPTCP를 기본으로 써 7881/tcp가 MPTCP로 열려 있었다(Nginx도 MPTCP 소켓 1개).
+    # 왜: 커널 TCP 취약점 CVE-2026-98432(원격 코드 실행, MPTCP 리스너에서 시연됨). LiveKit(Go) · Nginx는 MPTCP 소켓을 기본으로 연다.
     #     꺼 두면 Go · Nginx는 일반 TCP로 열어 동작은 같다. MPTCP 설정은 컨테이너마다 따로라 서버(호스트) 설정으로는 안 된다.
-    # 수정 커널로 재부팅한 뒤에도 MPTCP가 필요 없으므로 남겨 둔다. MPTCP가 없는 커널(Docker Desktop 등)에서는 이 설정 때문에 컨테이너가 뜨지 않는다
+    # MPTCP가 필요 없으므로 수정 커널에서도 남겨 둔다. MPTCP가 없는 커널(Docker Desktop 등)에서는 이 설정 때문에 컨테이너가 뜨지 않는다
     sysctls:
       net.mptcp.enabled: "0"
     ports:
@@ -506,7 +495,7 @@ services:
       - /sys:/sys:ro
       - /var/lib/docker/:/var/lib/docker:ro
       - /dev/disk/:/dev/disk:ro
-    # 로컬에서 운영 구성으로 띄웠을 때 256m의 87~93%를 써서 올렸다(배포 계획 3.2)
+    # 운영 구성에서 256m의 90% 안팎을 써서 여유를 둔다(배포 계획 3.2)
     mem_limit: 384m
     networks:
       - internal
@@ -607,8 +596,7 @@ services:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
-    # 384m에서는 프로세스 메모리만 약 380MB까지 올라 10/28에 두 번 강제 종료됐다(dmesg Memory cgroup out of memory).
-    # 실행 파일 페이지까지 밀려나 디스크를 계속 다시 읽었으므로 둘을 합친 약 580MB에 여유를 두었다(배포 계획 3.2)
+    # 프로세스 메모리(약 380MB)와 실행 파일 페이지를 합친 약 580MB에 여유를 둔다(배포 계획 3.2)
     mem_limit: 768m
     networks:
       - internal

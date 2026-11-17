@@ -1,11 +1,15 @@
 // API 공통 타입. 기준: 웹 Swagger(https://hangguet.yobistory.com/mock/be/v3/api-docs) 공통 규약 · ProblemDetail.
 // 정수는 number, 날짜는 문자열로 받는다.
 
-/** 날짜 `YYYY-MM-DD`(한국 시간). Swagger format date */
-export type LocalDate = string;
+/**
+ * 날짜 `YYYY-MM-DD`(한국 시간). Swagger format date.
+ * 값은 그냥 문자열이다. 선택 표시(__format)는 타입 이름을 남기려는 것이라 어떤 문자열이든 그대로 넣고 꺼내 쓴다.
+ * OffsetDateTime과 표시 모양을 같게 둬서, 원래(둘 다 string)처럼 서로 대입할 수 있다.
+ */
+export type LocalDate = string & { readonly __format?: "date" | "date-time" };
 
-/** 일시 ISO 8601, 오프셋 포함(`2026-10-15T12:00:00+09:00`). Swagger format date-time */
-export type OffsetDateTime = string;
+/** 일시 ISO 8601, 오프셋 포함(`2026-10-15T12:00:00+09:00`). Swagger format date-time. 값은 그냥 문자열이다(LocalDate 참고) */
+export type OffsetDateTime = string & { readonly __format?: "date" | "date-time" };
 
 /**
  * 웹 Swagger의 오류 code. 실패 응답의 `code`로 오고 화면은 이 값으로 분기한다.
@@ -18,12 +22,14 @@ export type ErrorCode =
   | "INTERNAL_ERROR"
   // 인증 · 회원
   | "LOGIN_FAILED"
+  | "LOGIN_LOCKED"
   | "REFRESH_TOKEN_INVALID"
   | "AGREEMENT_REQUIRED"
   | "EMAIL_DUPLICATED"
   | "PASSWORD_MISMATCH"
   | "FILE_NOT_FOUND"
   | "PASSWORD_NOT_SET"
+  | "PASSWORD_RESET_TOKEN_INVALID"
   // 소셜 로그인
   | "SOCIAL_EMAIL_REQUIRED"
   | "SOCIAL_LOGIN_FAILED"
@@ -53,6 +59,18 @@ export type ErrorCode =
   | "ANSWER_ALREADY_SUBMITTED"
   | "STT_UNAVAILABLE"
   | "TTS_UNAVAILABLE"
+  // 그룹 면접(BE Swagger 10.1 ~ 10.9 응답 코드 · API 명세 10.10: 5.4 GROUP_SESSION · 5.7 QUESTION_CLOSED)
+  | "ALREADY_IN_GROUP"
+  | "GROUP_NOT_FOUND"
+  | "GROUP_FULL"
+  | "NOT_GROUP_HOST"
+  | "INVALID_GROUP_STATE"
+  | "GROUP_NOT_READY"
+  | "ROOM_UNAVAILABLE"
+  | "INTERVIEW_CAPACITY_FULL"
+  | "EXTEND_NOT_ALLOWED"
+  | "QUESTION_CLOSED"
+  | "GROUP_SESSION"
   // 결과 · 성장 리뷰
   | "RECORDING_ALREADY_EXISTS"
   | "RESULT_NOT_READY"
@@ -87,6 +105,8 @@ export interface ProblemDetail {
   code?: ErrorCode | (string & {});
   /** 400 VALIDATION_FAILED일 때만. 칸별 실패 사유 */
   errors?: FieldError[];
+  /** 429 LOGIN_LOCKED일 때만. 다시 시도할 수 있을 때까지 남은 초(Retry-After 헤더와 같음) */
+  retryAfterSeconds?: number;
 }
 
 /** 페이지 목록 응답(웹 Swagger 4.3 · 4.6 · 5.13 · 7.2 · 9.2). `number`는 0부터 */

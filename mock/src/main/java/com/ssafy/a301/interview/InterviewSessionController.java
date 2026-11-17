@@ -47,7 +47,15 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "READY",
               "planStatus": "GENERATING", "planProgress": 0, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 0,
-              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
+            """;
+    private static final String CREATED_READY =
+            """
+            { "id": 55, "applicationId": 10, "companyName": "○○전자", "jobTitle": "백엔드 개발자",
+              "persona": "DEVIL", "mode": "VIDEO", "status": "READY",
+              "planStatus": "READY", "planProgress": null, "analysisStep": null,
+              "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 0,
+              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String S05_GENERATING =
             """
@@ -55,7 +63,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "READY",
               "planStatus": "GENERATING", "planProgress": 78, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 0,
-              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String S05_PLAN_FAILED =
             """
@@ -63,7 +71,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "READY",
               "planStatus": "FAILED", "planProgress": null, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 0,
-              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": null, "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String STARTED =
             """
@@ -72,7 +80,7 @@ public class InterviewSessionController {
               "planStatus": "READY", "planProgress": null, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 0,
               "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null,
-              "room": { "url": "wss://rtc.hangguet.co.kr", "token": "eyJhbGciOiJIUzI1NiJ9…", "expiresAt": "2026-10-15T12:10:00+09:00" } }\
+              "room": { "url": "wss://rtc.hangguet.co.kr", "token": "eyJhbGciOiJIUzI1NiJ9…", "expiresAt": "2026-10-15T12:10:00+09:00" }, "group": null }\
             """;
     private static final String ROOM =
             """
@@ -85,7 +93,7 @@ public class InterviewSessionController {
               "planStatus": "READY", "planProgress": null, "analysisStep": null,
               "currentQuestion": { "id": 303, "seq": 3, "content": "가장 큰 기술적 문제는 무엇이었나요?" },
               "answeredCount": 2, "elapsedSeconds": 522,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String S06_NEXT_GENERATING =
             """
@@ -93,7 +101,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "IN_PROGRESS",
               "planStatus": "READY", "planProgress": null, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 3, "elapsedSeconds": 640,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": null, "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String S06_1_ANALYZING =
             """
@@ -101,7 +109,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "ANALYZING",
               "planStatus": "READY", "planProgress": null, "analysisStep": "SCORING",
               "currentQuestion": null, "answeredCount": 5, "elapsedSeconds": 1080,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:18:00+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:18:00+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String S06_1_FAILED =
             """
@@ -109,7 +117,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "FAILED",
               "planStatus": "READY", "planProgress": null, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 5, "elapsedSeconds": 1080,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:18:00+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:18:00+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": null, "room": null, "group": null }\
             """;
     private static final String ENDED_ANALYZING =
             """
@@ -117,7 +125,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "ANALYZING",
               "planStatus": "READY", "planProgress": null, "analysisStep": "ORGANIZING_ANSWERS",
               "currentQuestion": null, "answeredCount": 2, "elapsedSeconds": 522,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:08:42+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": true, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:08:42+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": true, "room": null, "group": null }\
             """;
     private static final String ENDED_ABORTED =
             """
@@ -125,7 +133,7 @@ public class InterviewSessionController {
               "persona": "DEVIL", "mode": "VIDEO", "status": "ABORTED",
               "planStatus": "READY", "planProgress": null, "analysisStep": null,
               "currentQuestion": null, "answeredCount": 0, "elapsedSeconds": 95,
-              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:01:35+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": false, "room": null }\
+              "startedAt": "2026-10-15T12:00:00+09:00", "endedAt": "2026-10-15T12:01:35+09:00", "createdAt": "2026-10-15T11:58:30+09:00", "leveledUp": false, "room": null, "group": null }\
             """;
     private static final String QUESTION =
             """
@@ -147,7 +155,9 @@ public class InterviewSessionController {
         this.stub = stub;
     }
 
-    @Operation(summary = "5.1 면접 만들기", description = "면접을 만들고 질문 준비를 시작한다. 준비가 끝났는지는 5.2로 확인한다.")
+    @Operation(
+            summary = "5.1 면접 만들기",
+            description = "면접을 만들고 질문 준비를 시작한다. 질문 보관함에 질문이 5개 이상이면 바로 준비된다. 준비가 끝났는지는 5.2로 확인한다.")
     @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content =
                     @Content(
@@ -159,7 +169,12 @@ public class InterviewSessionController {
                                                     """)))
     @ApiResponse(
             responseCode = "201",
-            content = @Content(examples = @ExampleObject(value = CREATED)))
+            content =
+                    @Content(
+                            examples = {
+                                @ExampleObject(name = "질문 생성 시작", value = CREATED),
+                                @ExampleObject(name = "보관함 질문으로 바로 준비", value = CREATED_READY)
+                            }))
     @ApiResponse(
             responseCode = "404",
             description = "APPLICATION_NOT_FOUND: 없거나 남의 지원서 · 지운 지원서",
@@ -227,7 +242,12 @@ public class InterviewSessionController {
     @Operation(summary = "5.3 면접 플랜 재생성")
     @ApiResponse(
             responseCode = "202",
-            content = @Content(examples = @ExampleObject(value = CREATED)))
+            content =
+                    @Content(
+                            examples = {
+                                @ExampleObject(name = "질문 생성 시작", value = CREATED),
+                                @ExampleObject(name = "보관함 질문으로 바로 준비", value = CREATED_READY)
+                            }))
     @ApiResponse(
             responseCode = "404",
             content =

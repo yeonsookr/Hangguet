@@ -1,5 +1,6 @@
 package com.ssafy.a301.interview.room;
 
+import com.google.protobuf.ByteString;
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
 import com.ssafy.a301.common.time.KoreaTime;
@@ -19,12 +20,15 @@ import io.livekit.server.RoomName;
 import io.livekit.server.RoomService;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -33,6 +37,7 @@ import livekit.LivekitEgress.DirectFileOutput;
 import livekit.LivekitEgress.EgressInfo;
 import livekit.LivekitEgress.EgressStatus;
 import livekit.LivekitEgress.S3Upload;
+import livekit.LivekitModels.DataPacket;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.TrackType;
@@ -41,6 +46,8 @@ import livekit.LivekitRoom.DeleteRoomRequest;
 import livekit.LivekitRoom.ListParticipantsRequest;
 import livekit.LivekitRoom.RoomEgress;
 import livekit.LivekitRoom.RoomParticipantIdentity;
+import livekit.LivekitRoom.SendDataRequest;
+import livekit.LivekitRoom.UpdateRoomMetadataRequest;
 import okhttp3.OkHttpClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -63,8 +70,8 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     // 호출 하나의 시간 제한(BE 설계 5.2). 5.4 · 10.7은 면접 · 그룹 행을 잠근 채 방 만들기·배정(실패하면 방 지우기까지)을 부르므로 최대 15초다
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     static final String CANDIDATE = "candidate";
-    // 에이전트가 면접방에 들어올 때 쓰는 참가자 이름(AI 명세 6.1)
-    static final String INTERVIEWER = "interviewer";
+    // 채팅 최종 답변을 에이전트에게 보내는 메시지 주제(AI 명세 6.7)
+    static final String GROUP_ANSWER_TOPIC = "group.answer";
     // 아무도 들어오지 않았거나 모두 나간 방을 닫는 시간(초). 입장 토큰 유효 시간과 같다
     private static final int EMPTY_TIMEOUT_SECONDS = 600;
     // 개인 화상 면접방에서 녹화해야 하는 트랙(AI 명세 7장 원본 트랙 파일): 지원자 영상 · 음성, 면접관 음성
@@ -126,8 +133,17 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     }
 
     @Override
-    public void open(long sessionId, boolean video, Map<String, Object> assignment) {
-        open(roomName(sessionId), Recording.rawPrefix(sessionId), video, assignment, null);
+    public void open(
+            long sessionId,
+            boolean video,
+            Map<String, Object> assignment,
+            OffsetDateTime startedAt) {
+        open(
+                roomName(sessionId),
+                Recording.rawPrefix(sessionId, startedAt),
+                video,
+                assignment,
+                null);
     }
 
     @Override
@@ -156,11 +172,29 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     }
 
     @Override
-    public void ensureTrackRecording(long sessionId) {
+    public void ensureTrackRecording(long sessionId, OffsetDateTime startedAt) {
+        ensureTrackRecording(
+                roomName(sessionId), Recording.rawPrefix(sessionId, startedAt), RECORDED_TRACKS);
+    }
+
+    @Override
+    public void ensureGroupTrackRecording(
+            long groupId, List<Long> sessionIds, OffsetDateTime startedAt) {
+        List<RecordedTrack> tracks = new ArrayList<>();
+        for (long sessionId : sessionIds) {
+            String identity = InterviewRoom.groupCandidate(sessionId);
+            tracks.add(new RecordedTrack(identity, TrackType.VIDEO));
+            tracks.add(new RecordedTrack(identity, TrackType.AUDIO));
+        }
+        tracks.add(new RecordedTrack(INTERVIEWER, TrackType.AUDIO));
+        ensureTrackRecording(
+                groupRoomName(groupId), Recording.groupRawPrefix(groupId, startedAt), tracks);
+    }
+
+    private void ensureTrackRecording(String room, String rawPrefix, List<RecordedTrack> tracks) {
         if (!isConfigured()) {
             return;
         }
-        String room = roomName(sessionId);
         try {
             List<ParticipantInfo> participants = participants(room);
             Set<String> recording =
@@ -169,14 +203,17 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                             .filter(EgressInfo::hasTrack)
                             .map(egress -> egress.getTrack().getTrackId())
                             .collect(Collectors.toSet());
-            for (RecordedTrack expected : RECORDED_TRACKS) {
+            for (RecordedTrack expected : tracks) {
                 List<TrackInfo> published = expected.published(participants);
                 if (published.isEmpty()) {
                     LOG.warn("녹화할 트랙이 면접방에 없다: room={} track={}", room, expected);
                 }
                 published.stream()
                         .filter(track -> !recording.contains(track.getSid()))
-                        .forEach(track -> restartTrackEgress(sessionId, expected, track.getSid()));
+                        .forEach(
+                                track ->
+                                        restartTrackEgress(
+                                                room, rawPrefix, expected, track.getSid()));
             }
         } catch (IOException | RuntimeException ex) {
             LOG.warn("트랙 녹화 상태를 확인하지 못했다: room={}", room, ex);
@@ -185,8 +222,8 @@ public class LiveKitInterviewRoom implements InterviewRoom {
 
     // 녹화가 시작되지 않은 트랙만 녹화를 다시 요청한다. 실패하면 녹화 없이 면접을 진행한다.
     // 파일 이름은 자동 녹화와 같은 규칙({참가자}-{종류}-{트랙 id})에 -retry를 붙인다. 자동 녹화가 늦게 시작해도 같은 파일을 덮어쓰지 않는다
-    private void restartTrackEgress(long sessionId, RecordedTrack expected, String trackId) {
-        String room = roomName(sessionId);
+    private void restartTrackEgress(
+            String room, String rawPrefix, RecordedTrack expected, String trackId) {
         LOG.warn(
                 "녹화가 시작되지 않은 트랙의 녹화를 다시 요청한다: room={} track={} trackId={}",
                 room,
@@ -194,11 +231,7 @@ public class LiveKitInterviewRoom implements InterviewRoom {
                 trackId);
         DirectFileOutput.Builder output =
                 DirectFileOutput.newBuilder()
-                        .setFilepath(
-                                Recording.rawPrefix(sessionId)
-                                        + expected.filePrefix()
-                                        + trackId
-                                        + "-retry")
+                        .setFilepath(rawPrefix + expected.filePrefix() + trackId + "-retry")
                         .setDisableManifest(true);
         if (egressS3 != null) {
             output.setS3(egressS3);
@@ -251,10 +284,14 @@ public class LiveKitInterviewRoom implements InterviewRoom {
 
     @Override
     public void openGroup(
-            long groupId, boolean video, Map<String, Object> assignment, String metadata) {
+            long groupId,
+            boolean video,
+            Map<String, Object> assignment,
+            String metadata,
+            OffsetDateTime startedAt) {
         open(
                 groupRoomName(groupId),
-                Recording.groupRawPrefix(groupId),
+                Recording.groupRawPrefix(groupId, startedAt),
                 video,
                 assignment,
                 metadata);
@@ -263,6 +300,28 @@ public class LiveKitInterviewRoom implements InterviewRoom {
     @Override
     public void closeGroup(long groupId) {
         delete(groupRoomName(groupId));
+    }
+
+    @Override
+    public Optional<GroupPresence> groupPresence(long groupId) {
+        if (!isConfigured()) {
+            return Optional.empty();
+        }
+        String room = groupRoomName(groupId);
+        try {
+            List<ParticipantInfo> participants = participants(room);
+            return Optional.of(
+                    new GroupPresence(
+                            participants.stream()
+                                    .anyMatch(p -> INTERVIEWER.equals(p.getIdentity())),
+                            participants.stream()
+                                    .map(ParticipantInfo::getIdentity)
+                                    .map(InterviewRoom::groupCandidateSession)
+                                    .flatMap(Optional::stream)
+                                    .collect(Collectors.toSet())));
+        } catch (IOException ex) {
+            throw new UncheckedIOException("그룹 면접방 참가자를 조회하지 못했다: room=" + room, ex);
+        }
     }
 
     @Override
@@ -291,6 +350,55 @@ public class LiveKitInterviewRoom implements InterviewRoom {
             }
         } catch (IOException | RuntimeException ex) {
             LOG.warn("참가자를 내보내지 못했다: room={} identity={}", room, identity, ex);
+        }
+    }
+
+    @Override
+    public boolean updateGroupInfo(long groupId, String metadata) {
+        // 설정이 없으면(로컬) 보낼 곳이 없으므로 다시 보내지 않게 보낸 것으로 본다
+        if (!isConfigured()) {
+            return true;
+        }
+        String room = groupRoomName(groupId);
+        try {
+            execute(
+                    rooms().updateRoomMetadata(
+                                    UpdateRoomMetadataRequest.newBuilder()
+                                            .setRoom(room)
+                                            .setMetadata(metadata)
+                                            .build(),
+                                    roomAdminAuth(room)));
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("면접방 정보를 바꾸지 못했다: room={}", room, ex);
+            return false;
+        }
+    }
+
+    @Override
+    public boolean sendGroupAnswer(long groupId, String payload) {
+        // 설정이 없으면(로컬) 보낼 곳이 없으므로 다시 보내지 않게 보낸 것으로 본다
+        if (!isConfigured()) {
+            return true;
+        }
+        String room = groupRoomName(groupId);
+        try {
+            execute(
+                    rooms().sendData(
+                                    SendDataRequest.newBuilder()
+                                            .setRoom(room)
+                                            .setData(
+                                                    ByteString.copyFrom(
+                                                            payload, StandardCharsets.UTF_8))
+                                            .setKind(DataPacket.Kind.RELIABLE)
+                                            .addDestinationIdentities(INTERVIEWER)
+                                            .setTopic(GROUP_ANSWER_TOPIC)
+                                            .build(),
+                                    roomAdminAuth(room)));
+            return true;
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("채팅 답변을 에이전트에게 보내지 못했다: room={}", room, ex);
+            return false;
         }
     }
 
@@ -332,6 +440,8 @@ public class LiveKitInterviewRoom implements InterviewRoom {
             if (video) {
                 request.setEgress(RoomEgress.newBuilder().setTracks(trackEgress(rawPrefix)));
             }
+            // 다시 시작하면 방 이름이 같다. 이전 시도의 방이 남아 있으면 방 만들기가 그 방(이전 녹화 위치 · 에이전트)을 그대로 쓰므로 먼저 지운다
+            requireDeleted(room);
             execute(rooms().createRoom(request.build(), adminAuth()));
             execute(
                     dispatches()
@@ -340,6 +450,17 @@ public class LiveKitInterviewRoom implements InterviewRoom {
             LOG.warn("면접방을 열지 못했다: room={}", room, ex);
             delete(room);
             throw new ApiException(ErrorCode.ROOM_UNAVAILABLE);
+        }
+    }
+
+    // 방을 지운다. 이미 없으면(404) 그대로 둔다. 지우지 못하면 던진다
+    private void requireDeleted(String room) throws IOException {
+        Response<Void> response =
+                rooms().deleteRoom(
+                                DeleteRoomRequest.newBuilder().setRoom(room).build(), adminAuth())
+                        .execute();
+        if (!response.isSuccessful() && response.code() != 404) {
+            throw new IOException("이전 면접방을 지우지 못했다: status=" + response.code());
         }
     }
 
@@ -362,9 +483,10 @@ public class LiveKitInterviewRoom implements InterviewRoom {
         }
     }
 
-    // 트랙마다 {원본 위치}{참가자}-{종류}-{트랙 id}.{확장자}로 올린다. 원본 위치는 recordings/raw/{sessionId}/(그룹은
-    // recordings/raw/group-{groupId}/), 종류는 video·audio(소문자), 트랙 id는 LiveKit 서버가 붙이고(같은 트랙을 다시 올려도
-    // 덮어쓰지 않음) 확장자는 Egress가 코덱에 맞춰 붙인다(H.264 mp4, Opus ogg)
+    // 트랙마다 원본 위치 아래에 "참가자-종류-트랙 id.확장자" 이름으로 올린다.
+    // 원본 위치는 recordings/raw/면접 id/시작 시각(ms)/이고, 그룹은 recordings/raw/group-그룹 id/시작 시각(ms)/이다.
+    // 종류는 video·audio(소문자)다. 트랙 id는 LiveKit 서버가 붙여서 같은 트랙을 다시 올려도 덮어쓰지 않는다.
+    // 확장자는 Egress가 코덱에 맞춰 붙인다: H.264는 mp4, Opus는 ogg
     private AutoTrackEgress trackEgress(String rawPrefix) {
         AutoTrackEgress.Builder egress =
                 AutoTrackEgress.newBuilder()

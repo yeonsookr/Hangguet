@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 운영 서버 배포(배포 계획 8장). CI prod-deploy 잡이 Lightsail 러너(a301-prod, shell)에서 레포 루트 기준으로 실행한다.
+# 운영 서버 배포(배포 계획 8장). CI prod-deploy 잡이 SSAFY EC2 러너(a301-prod, shell)에서 레포 루트 기준으로 실행한다.
 #   IMAGE_TAG=<커밋 짧은 SHA> bash deploy/prod/deploy.sh
 # 비밀값은 CI/CD Variables가 환경 변수로 넣는다(배포 계획 7장). compose가 빠진 값을 이름과 함께 알려 주고 멈춘다.
 #
@@ -8,7 +8,7 @@
 # 2. Docker Hub 로그인(pull 토큰, 임시 폴더. 끝나면 로그아웃하고 지운다)
 # 3. 체크아웃의 compose로 설정 검사 · pull. 여기까지 실패하면 서버는 예전 그대로다
 # 4. 백업 준비: backup.sh 복사, S3 키 파일(backup.env, 600) 쓰기
-# 5. 배포 파일을 /opt/a301/prod로 복사 → up -d. 이미지 · 환경 변수 · 설정 해시가 바뀐 서비스만 compose가 다시 만든다
+# 5. 배포 파일을 /opt/a301/prod로 복사(livekit.yaml 웹훅 키 이름 채우기) → up -d. 이미지 · 환경 변수 · 설정 해시가 바뀐 서비스만 compose가 다시 만든다
 #    Redis만 다시 만들어지면 BE를 다시 시작한다(예전 Redis IP를 붙잡기 때문)
 # 6. 확인: 모든 서비스 실행 · healthy, BE · FE · AI HTTP 상태, 바깥 주소 3개(앱 · LiveKit · Grafana),
 #    서버 443 · 80 직접 접속(같은 3개 + TURN/TLS SNI 분기 + http → https), 20초 동안 재시작 없음
@@ -18,6 +18,9 @@ set -euo pipefail
 
 : "${IMAGE_TAG:?IMAGE_TAG가 필요합니다}"
 : "${DOCKERHUB_PULL_TOKEN:?DOCKERHUB_PULL_TOKEN이 필요합니다(범위 prod/*, master에서만 읽힘)}"
+: "${LIVEKIT_API_KEY:?LIVEKIT_API_KEY가 필요합니다}"
+# livekit.yaml에 sed로 넣으므로 키 이름에 다른 글자가 섞이면 파일을 망가뜨리기 전에 멈춘다(LiveKit 키 이름은 영문 · 숫자)
+[[ "$LIVEKIT_API_KEY" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "FAIL: LIVEKIT_API_KEY에 영문 · 숫자 · _ · - 외의 글자가 있습니다"; exit 1; }
 export IMAGE_TAG
 
 DOCKERHUB_USER="${DOCKERHUB_USER:-hanggeut}"
@@ -124,6 +127,10 @@ install -m 750 "${SRC_DIR}/backup.sh" "${BACKUP_HOME}/backup.sh"
 log "배포 파일 복사 → ${PROD_DIR}"
 mkdir -p "$PROD_DIR"
 rsync -a --delete "${SRC_DIR}/" "${PROD_DIR}/"
+# LiveKit 웹훅 서명 키 이름(livekit.yaml webhook.api_key). yaml은 환경 변수를 읽지 못해 복사한 파일에 채운다.
+# 해시는 채우기 전 파일로 계산하지만, 키가 바뀌면 LIVEKIT_KEYS 환경 변수도 바뀌어 LiveKit이 어차피 다시 만들어진다
+sed -i "s|__LIVEKIT_API_KEY__|${LIVEKIT_API_KEY}|" "${PROD_DIR}/livekit.yaml"
+if grep -q '__LIVEKIT_API_KEY__' "${PROD_DIR}/livekit.yaml"; then fail "livekit.yaml 웹훅 키 이름을 채우지 못했습니다"; fi
 
 log "서비스 띄우기"
 # BE가 붙는 저장소(Redis · PostgreSQL)가 다시 만들어지는지 보려고 up 전의 컨테이너 ID를 적어 둔다(아래 BE 다시 시작)
@@ -135,10 +142,9 @@ done
 # 이미지 · 환경 변수 · 설정 해시 라벨이 바뀐 서비스만 다시 만든다(compose가 Recreate로 출력한다)
 "${COMPOSE[@]}" up -d --remove-orphans
 
-# 저장소만 다시 만들어지고 BE는 그대로 남으면, BE가 예전 IP로 계속 다시 붙으려 해 그 저장소를 못 쓴다
-# (11/07 운영 전환: AGENT_ASG_ENABLED로 Redis 포트만 바뀌어 Redis만 새로 만들어졌고 BE(Lettuce)가 약 7분 동안 Redis에 붙지 못했다).
+# 저장소만 다시 만들어지고 BE는 그대로 남으면, BE(Lettuce)가 예전 IP로 계속 다시 붙으려 해 그 저장소를 못 쓴다.
 # AI 작업자(Python) · LiveKit · Egress(Go)는 다시 붙을 때 이름을 새로 찾아 스스로 복구한다.
-# PostgreSQL(JDBC)은 같은 일을 겪지 않았지만 확인하지 않았으므로 같이 본다. 저장소보다 BE가 먼저 떠 있으면 BE를 다시 시작한다.
+# PostgreSQL(JDBC)은 확인하지 않았으므로 같이 본다. 저장소보다 BE가 먼저 떠 있으면 BE를 다시 시작한다.
 # 저장소 설정이 바뀌는 배포(이미지 · 설정 · 포트 · AGENT_ASG_ENABLED 켜고 끄기)마다 해당한다
 be_started="$(docker inspect -f '{{.State.StartedAt}}' a301-prod-be)"
 for dep in "${BE_DEPS[@]}"; do
@@ -164,7 +170,7 @@ if [ "${AGENT_ASG_ENABLED:-}" = "true" ] && docker container inspect a301-prod-a
   echo "OK: a301-prod-ai-agent 내림"
   removed_main=yes
 fi
-# Egress도 같다. SIGTERM이면 새 녹화를 받지 않고 진행 중 녹화를 마친 뒤 종료한다(11/07 Egress ASG 보고서 2.1).
+# Egress도 같다. SIGTERM이면 새 녹화를 받지 않고 진행 중 녹화를 마친 뒤 종료한다.
 # 녹화는 면접이 끝나 방이 닫히면 같이 끝나므로 상한은 에이전트와 같다
 if [ "${EGRESS_ASG_ENABLED:-}" = "true" ] && docker container inspect a301-prod-egress >/dev/null 2>&1; then
   log "메인 서버 Egress 내리기 (진행 중 녹화를 최대 ${AGENT_DRAIN_SECONDS}초 기다림)"
@@ -176,7 +182,7 @@ if [ "${EGRESS_ASG_ENABLED:-}" = "true" ] && docker container inspect a301-prod-
 fi
 if [ -n "$removed_main" ]; then
   # Prometheus는 에이전트 · Egress를 이름(DNS)으로 찾는데, 켜진 뒤에 컨테이너가 사라지면 이름 찾기가 실패해도 예전 대상을 붙잡아
-  # up=0과 "지표 수집 실패" 알림이 남는다(11/07, 로컬에서 재현). 다시 시작하면 대상 없이 뜬다. 지표는 볼륨에 남는다
+  # up=0과 "지표 수집 실패" 알림이 남는다. 다시 시작하면 대상 없이 뜬다. 지표는 볼륨에 남는다
   docker restart a301-prod-prometheus >/dev/null
   echo "OK: a301-prod-prometheus 다시 시작(꺼진 대상 지우기)"
 fi
@@ -200,7 +206,7 @@ if [ "$healthy" -ne 1 ]; then
   fail "180초 안에 모든 서비스가 준비되지 않았습니다."
 fi
 
-# 재시작 반복 확인의 기준. healthcheck가 없는 서비스(livekit · egress · prometheus · loki · alloy · grafana · cloudflared · exporter 등)는
+# 재시작 반복 확인의 기준. healthcheck가 없는 서비스(livekit · egress · prometheus · loki · alloy · grafana · exporter 등)는
 # 설정이 틀려 뜨자마자 죽어도 restart로 다시 떠, 위 확인이 running인 순간을 보면 통과한다.
 # 여기서 재시작 수를 적어 두고, 아래 HTTP 확인이 끝난 뒤 STABLE_WAIT초가 지났을 때 다시 본다(개발 모니터링 잡과 같은 확인)
 restart_counts() {
@@ -224,11 +230,10 @@ check_http "BE" "http://127.0.0.1:18084/actuator/health" a301-prod-be
 check_http "FE" "http://127.0.0.1:18082/api/health" a301-prod-fe
 check_http "AI" "http://127.0.0.1:18083/health" a301-prod-ai
 
-# 바깥 주소로 한 바퀴. 도메인 3개를 모두 본다(배포 계획 5.1). DNS가 Tunnel을 가리키는 동안은 터널 연결도 이 확인으로 본다.
-# cloudflared 로그의 「Registered tunnel connection」은 컨테이너를 다시 만들지 않은 배포에서는 예전 기동 때 줄이라 지금 연결을 뜻하지 않고,
-# 로그가 회전되면 연결이 멀쩡해도 없어서 확인 기준으로 쓰지 않는다. 또 pipefail에서 `docker logs | grep -q`는 로그가 길면
-# grep이 줄을 찾고 먼저 끝나 docker logs가 SIGPIPE(141)로 죽어, 줄이 있어도 실패가 된다(10/29 무렵 배포가 이것으로 실패).
-# 아래 curl | grep은 응답이 수백 바이트라 curl이 먼저 다 쓰고 끝나므로 이 문제가 없다. 실패하면 cloudflared와 그 경로 서비스의 로그를 남긴다
+# 바깥 주소로 한 바퀴. 도메인 3개를 모두 본다(배포 계획 5.1). DNS(서버 IP) → 서버 443 → Nginx 길로 간다.
+# 확인을 `docker logs | grep -q`로 하지 않는다: pipefail에서 로그가 길면 grep이 줄을 찾고 먼저 끝나 docker logs가 SIGPIPE(141)로 죽어,
+# 줄이 있어도 실패가 된다. 아래 curl | grep은 응답이 수백 바이트라 curl이 먼저 다 쓰고 끝나므로 이 문제가 없다.
+# 실패하면 그 경로 서비스의 로그를 남긴다
 # check_public <이름> <주소> <응답에 있어야 할 패턴(grep -E)> <로그를 남길 서비스...>
 check_public() {
   local name="$1" url="$2" pattern="$3"
@@ -237,12 +242,12 @@ check_public() {
     if curl -fsS --max-time 10 "$url" 2>/dev/null | grep -Eq "$pattern"; then echo "OK: ${name} (${url})"; return 0; fi
     sleep 2
   done
-  for svc in a301-prod-cloudflared "$@"; do
+  for svc in "$@"; do
     echo "---- ${svc} 로그"; "${COMPOSE[@]}" logs --tail 40 "$svc" || true
   done
-  fail "${name}가 120초 안에 응답하지 않았습니다(${url}). DNS가 가리키는 곳(Tunnel이면 터널 연결 · CLOUDFLARE_TUNNEL_TOKEN) · 해당 서비스를 확인하세요."
+  fail "${name}가 120초 안에 응답하지 않았습니다(${url}). DNS가 가리키는 곳 · 해당 서비스를 확인하세요."
 }
-# 앱: DNS가 가리키는 길(Tunnel이면 Cloudflare → Tunnel → Nginx:80, 직접이면 서버 443 → Nginx) → FE
+# 앱: 서버 443 → Nginx → FE
 check_public "바깥 주소" "${PUBLIC_URL}/api/health" '"UP"' a301-prod-nginx
 # 면접방 시그널링: 브라우저가 LiveKit에 붙는 경로. LiveKit은 /에 OK로 답한다
 check_public "LiveKit 바깥 주소" "${RTC_URL}/" '^OK$' a301-prod-livekit
@@ -250,7 +255,7 @@ check_public "LiveKit 바깥 주소" "${RTC_URL}/" '^OK$' a301-prod-livekit
 check_public "Grafana 바깥 주소" "${GRAFANA_URL}/api/health" '"database": *"ok"' a301-prod-grafana
 
 # 서버 443 · 80으로 직접(DNS · Cloudflare를 거치지 않고) 한 바퀴. 서버 안에서 127.0.0.1로 붙되 도메인 이름(SNI · Host)은 진짜로 보낸다.
-# DNS가 아직 Tunnel을 가리켜도, 바꾼 뒤에도 사용자가 들어올 길이 살아 있는지 본다(인증서 · SNI 분기 · 각 서비스)
+# DNS에 문제가 있어도 서버 안의 길(인증서 · SNI 분기 · 각 서비스)이 살아 있는지 따로 본다
 # check_direct <이름> <주소> <응답에 있어야 할 패턴(grep -E)> <로그를 남길 서비스...>
 check_direct() {
   local name="$1" url="$2" pattern="$3" host port

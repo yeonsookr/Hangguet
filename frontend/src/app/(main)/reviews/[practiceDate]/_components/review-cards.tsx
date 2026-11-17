@@ -26,6 +26,7 @@ import type { CriterionReview, Grade } from "@/types/api";
 // · 웹 Swagger 7.1 · GrowthReviewResponse(criteria · nextActions)
 // · 사용자 결정(2026-10-22: '다음에 해볼 것'은 nextActions를 큰 글씨로만 보여 주고 회색 점 목록은 뺀다, 지난 날짜는 '오늘' 대신 '이날')
 // · 사용자 요청(2026-10-27: '다음에 해볼 것'의 '내일 홈에서 다시 알려드려요' 안내를 뺀다)
+// · 사용자 결정(2026-11-09: '다음에 해볼 것'은 실제 글이 길어 28이 너무 크다 — 모든 폭에서 줄여 모바일 20 · sm 이상 24)
 
 const BASE_COLOR: Record<Grade, string> = {
   GOOD: "text-text-1",
@@ -45,12 +46,12 @@ function CardLabel({
   icon,
   text,
   tone,
-}: {
+}: Readonly<{
   id: string;
   icon: string;
   text: string;
   tone: string;
-}) {
+}>) {
   return (
     <p
       id={id}
@@ -63,7 +64,7 @@ function CardLabel({
 }
 
 /** +N이 0부터 올라간다 */
-function CountUp({ value }: { value: number }) {
+function CountUp({ value }: Readonly<{ value: number }>) {
   const reduce = useReducedMotion();
   const count = useMotionValue(reduce ? value : 0);
   const text = useTransform(count, (current) => `+${Math.round(current)}`);
@@ -81,7 +82,10 @@ function CountUp({ value }: { value: number }) {
 }
 
 /** S08 '오늘 나아진 점' */
-export function ImprovedCard({ criteria, today }: { criteria: CriterionReview[]; today: boolean }) {
+export function ImprovedCard({
+  criteria,
+  today,
+}: Readonly<{ criteria: CriterionReview[]; today: boolean }>) {
   const reduce = useReducedMotion();
   const labelId = useId();
   return (
@@ -130,7 +134,10 @@ export function ImprovedCard({ criteria, today }: { criteria: CriterionReview[];
 }
 
 /** S08-C '오늘의 기준점': 첫 연습일이라 비교 대신 기준 4개의 등급을 보여 준다 */
-export function BaselineCard({ criteria, today }: { criteria: CriterionReview[]; today: boolean }) {
+export function BaselineCard({
+  criteria,
+  today,
+}: Readonly<{ criteria: CriterionReview[]; today: boolean }>) {
   const reduce = useReducedMotion();
   const labelId = useId();
   return (
@@ -174,7 +181,7 @@ export function BaselineCard({ criteria, today }: { criteria: CriterionReview[];
 }
 
 /** '다음에 해볼 것' */
-export function NextActionCard({ actions }: { actions: string[] }) {
+export function NextActionCard({ actions }: Readonly<{ actions: string[] }>) {
   const reduce = useReducedMotion();
   const labelId = useId();
   return (
@@ -194,7 +201,7 @@ export function NextActionCard({ actions }: { actions: string[] }) {
       {actions.map((action) => (
         <p
           key={action}
-          className="text-[28px] leading-[1.3] font-extrabold tracking-[-0.8px] break-keep text-text-1"
+          className="text-xl leading-[1.3] font-extrabold sm:text-2xl tracking-[-0.8px] break-keep text-text-1"
         >
           {action}
         </p>

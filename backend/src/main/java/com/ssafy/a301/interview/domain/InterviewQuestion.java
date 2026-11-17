@@ -1,7 +1,11 @@
 package com.ssafy.a301.interview.domain;
 
+import com.ssafy.a301.common.time.KoreaTime;
+import com.ssafy.a301.group.domain.TurnKind;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -52,12 +56,32 @@ public class InterviewQuestion {
     @Column(name = "model_version", length = 100)
     private String modelVersion;
 
-    // 질문을 낸 시각. 메시지가 늦게 처리돼도 말하기 시작한 시각을 남기도록 직접 정한다
-    @Column(name = "created_at", nullable = false, updatable = false)
+    // 질문을 낸 시각. 메시지가 늦게 처리돼도 말하기 시작한 시각을 남기도록 직접 정한다. 그룹 면접에서 다시 물으면 다시 물은 시각이다
+    @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
 
+    // 그룹 면접의 질문 종류(docs/그룹면접-설계.md 4.3). 개인 면접은 null
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20)
+    private TurnKind kind;
+
+    // 그룹 면접에서 질문 음성이 끝나 답변 시간을 시작한 시각과 연장을 반영한 답변 마감. 개인 면접은 null
+    @Column(name = "spoken_at")
+    private OffsetDateTime spokenAt;
+
+    @Column(name = "deadline_at")
+    private OffsetDateTime deadlineAt;
+
+    // 그룹 면접에서 답 없이 마감한 시각
+    @Column(name = "closed_at")
+    private OffsetDateTime closedAt;
+
+    // 그룹 면접에서 답변 중 면접방을 나간 시각. 본인 답변 구간의 끝이다(docs/그룹면접-설계.md 6.12). 다시 물으면 null
+    @Column(name = "interrupted_at")
+    private OffsetDateTime interruptedAt;
+
     public InterviewQuestion(InterviewSession session, int seq, String content) {
-        this(session, seq, content, OffsetDateTime.now());
+        this(session, seq, content, OffsetDateTime.now(KoreaTime.ZONE));
     }
 
     public InterviewQuestion(
@@ -80,5 +104,64 @@ public class InterviewQuestion {
         this.promptVersion = promptVersion;
         this.modelVersion = modelVersion;
         this.createdAt = askedAt;
+    }
+
+    /** AI가 만든 질문 글 · 평가 기준과 만든 프롬프트 · 모델 버전 */
+    public record Generated(
+            String content, String criteria, String promptVersion, String modelVersion) {}
+
+    /** 그룹 면접의 질문(question.started, docs/그룹면접-설계.md 6.4) */
+    public static InterviewQuestion groupTurn(
+            InterviewSession session,
+            int seq,
+            TurnKind kind,
+            Generated generated,
+            OffsetDateTime askedAt) {
+        InterviewQuestion question =
+                new InterviewQuestion(
+                        session,
+                        seq,
+                        generated.content(),
+                        generated.criteria(),
+                        generated.promptVersion(),
+                        generated.modelVersion(),
+                        askedAt);
+        question.kind = kind;
+        return question;
+    }
+
+    /** 질문 음성이 끝나 답변 시간을 시작했다(question.spoken 또는 기한 초과) */
+    public void startAnswering(OffsetDateTime spokenAt, OffsetDateTime deadlineAt) {
+        this.spokenAt = spokenAt;
+        this.deadlineAt = deadlineAt;
+    }
+
+    /** 그룹 면접에서 답변 중 면접방을 나갔다(docs/그룹면접-설계.md 6.9). 질문은 닫지 않고 두어 돌아오면 다시 묻는다 */
+    public void interrupt(OffsetDateTime now) {
+        this.interruptedAt = now;
+    }
+
+    /** 그룹 면접에서 답변 중 나갔던 질문을 다시 묻는다(docs/그룹면접-설계.md 6.9). 낸 시각 · 답변 시간을 새로 센다 */
+    public void reask(OffsetDateTime askedAt) {
+        this.createdAt = askedAt;
+        this.spokenAt = null;
+        this.deadlineAt = null;
+        this.interruptedAt = null;
+    }
+
+    /** 10.8 답변 시간 연장 */
+    public void extendDeadline(OffsetDateTime deadlineAt) {
+        this.deadlineAt = deadlineAt;
+    }
+
+    /** 답 없이 마감했다(docs/그룹면접-설계.md 6.6) */
+    public void close(OffsetDateTime now) {
+        if (closedAt == null) {
+            this.closedAt = now;
+        }
+    }
+
+    public boolean isClosed() {
+        return closedAt != null;
     }
 }

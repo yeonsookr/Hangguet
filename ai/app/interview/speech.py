@@ -23,11 +23,13 @@ _HESITATION = re.compile(r"^(?:음+|어+|아+|에+|으+|흠+)$")
 _DISCOURSE_MARKERS = frozenset(
     {"그", "저", "이제", "뭐", "막", "약간", "좀", "그냥", "그러니까", "이렇게", "뭔가"}
 )
-_MARKS = re.compile(r"[.,?!…]+")
+# 군말 판정·단어 붙이기에서 빼는 문장부호
+_MARK_CHARS = ".,?!…"
+_DROP_MARKS = str.maketrans("", "", _MARK_CHARS)
 _CUT_OFF = re.compile(r"[,.…]$")
 # API 명세 5.11 문장 끝: 마침표·물음표·느낌표·말줄임표와 공백을 제외한 글이
 # 종결어미로 끝나면 문장 끝, 쉼표로 끝나면 아님
-_TRAILING = re.compile(r"[.?!…\s]+$")
+_TRAILING_MARKS = ".?!…"
 _SENTENCE_ENDINGS = frozenset({"다", "요", "까", "죠"})
 _HANGUL_SYLLABLE = re.compile(r"[가-힣]")
 
@@ -67,6 +69,9 @@ def group_words(tokens: list[dict[str, Any]]) -> list[Word]:
     새 단어의 시작은 토큰 앞의 공백(" 응답")이나 공백만 있는 토큰(" ")으로 표시된다.
     두 경우 모두 단어 경계로 간주한다.
     단어 시각은 첫 토큰의 startMs부터 마지막 토큰의 endMs까지다.
+    문장 부호만 있는 토큰(".", "," 등)은 글에만 붙이고 단어 끝 시각은 늘리지 않는다.
+    Soniox는 문장 중간에 멈추면 문장 부호를 멈춤이 끝난 시각에 두므로,
+    그 시각을 단어 끝으로 쓰면 멈춘 시간이 단어 안에 들어가 긴 멈춤으로 집계되지 않는다.
     """
     words: list[Word] = []
     text, start, end = "", 0, 0
@@ -80,8 +85,10 @@ def group_words(tokens: list[dict[str, Any]]) -> list[Word]:
             continue
         if not text:
             start = int(token["startMs"])
+        punctuation_only = bool(text) and not body.strip(_MARK_CHARS)
         text += body
-        end = int(token["endMs"])
+        if not punctuation_only:
+            end = int(token["endMs"])
         if piece[-1:].isspace():
             words.append(Word(text, start, end))
             text = ""
@@ -91,15 +98,17 @@ def group_words(tokens: list[dict[str, Any]]) -> list[Word]:
 
 
 def is_filler(word: str) -> bool:
-    core = _MARKS.sub("", word)
+    core = word.translate(_DROP_MARKS)
     if _HESITATION.match(core):
         return True
     return core in _DISCOURSE_MARKERS and bool(_CUT_OFF.search(word))
 
 
 def ends_sentence(word: str) -> bool:
-    body = _TRAILING.sub("", word)
-    return body[-1:] in _SENTENCE_ENDINGS
+    end = len(word)
+    while end and (word[end - 1] in _TRAILING_MARKS or word[end - 1].isspace()):
+        end -= 1
+    return word[:end][-1:] in _SENTENCE_ENDINGS
 
 
 def _touches_gap(start_ms: int, end_ms: int, gaps: Sequence[SttGap]) -> bool:

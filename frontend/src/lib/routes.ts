@@ -1,4 +1,4 @@
-import type { Persona } from "@/types/api";
+import type { Mode, Persona } from "@/types/api";
 
 // 화면 주소 모음. 화면 번호는 Figma 기준이다.
 export const ROUTES = {
@@ -8,6 +8,10 @@ export const ROUTES = {
   login: "/login",
   /** S01-1 회원가입 */
   signup: "/signup",
+  /** 비밀번호 찾기(1.8). S01 로그인 [비밀번호를 잊으셨나요?]로 들어온다 */
+  forgotPassword: "/forgot-password",
+  /** 비밀번호 재설정(1.9). 재설정 메일의 링크로 들어온다(주소의 token). BE 설정 PASSWORD_RESET_URL과 같아야 한다 */
+  passwordReset: "/password-reset",
   /** S02 홈. 오늘 완료(S02-B) · 끊김(S02-C) · 첫 방문(S02-D)도 같은 주소에서 상태로 나눈다. */
   home: "/home",
   /** S03 지원서 선택 — 연습 시작(진행 1단계). 고른 지원서(applicationId)는 주소에 붙일 수 있다. */
@@ -18,6 +22,8 @@ export const ROUTES = {
   practiceMode: "/practice/mode",
   /** S05 장치 점검(진행 4단계, 화상만). 주소에 sessionId를 붙인다. */
   practiceDevices: "/practice/devices",
+  /** G02 그룹 만들기(다대일 면접). S05-1 '친구와 함께 볼래요'에서 들어온다. 주소에 applicationId · persona · mode를 붙인다. */
+  groupNew: "/groups/new",
   /** 연습 기록(헤더 [연습 기록]). 볼 날짜(date) · 페이지(page)는 주소에 붙인다. */
   records: "/records",
   /** S09 마이페이지. 스트릭 달력에서 볼 달은 주소에 month(YYYY-MM)로 붙인다. */
@@ -52,12 +58,25 @@ export const ROUTES = {
  * S04 면접관 선택. S03에서 고른 지원서의 id를 들고 간다. S05-1 [← 면접관 선택]으로 돌아갈 때는 고른 면접관도 넘긴다.
  * 면접 만들기(5.1)는 면접관 · 면접 방식까지 고른 뒤라, 그때까지 고른 값은 주소로 넘긴다.
  */
-export const interviewerPath = (applicationId: number, persona?: Persona) =>
-  `${ROUTES.practiceInterviewer}?applicationId=${applicationId}${persona ? `&persona=${persona}` : ""}`;
+export function interviewerPath(applicationId: number, persona?: Persona) {
+  const personaQuery = persona ? `&persona=${persona}` : "";
+  return `${ROUTES.practiceInterviewer}?applicationId=${applicationId}${personaQuery}`;
+}
 
-/** S05-1 면접 방식 선택. S05 [← 면접 방식]으로 돌아갈 때 그 면접의 지원서 · 면접관을 넘긴다. */
+/** S05-1 면접 방식 선택. S05 [← 면접 방식] · G02 [뒤로]로 돌아갈 때 그 면접의 지원서 · 면접관을 넘긴다. */
 export const modePath = (applicationId: number, persona: Persona) =>
   `${ROUTES.practiceMode}?applicationId=${applicationId}&persona=${persona}`;
+
+/** G02 그룹 만들기. S05-1에서 고른 지원서 · 면접관 · 방식을 미리 채운다. */
+export const groupNewPath = (applicationId: number, persona: Persona, mode: Mode) =>
+  `${ROUTES.groupNew}?applicationId=${applicationId}&persona=${persona}&mode=${mode}`;
+
+/** G01 그룹 면접 대기실(10.4). 그룹을 만들거나(10.1) 참가하면(10.3) 온다. */
+export const groupPath = (groupId: number) => `/groups/${groupId}`;
+
+/** G03 초대 확인 · 참가(10.2 · 10.3). 대기실의 [초대 링크 복사]가 이 주소를 복사한다. */
+export const groupInvitePath = (inviteCode: string) =>
+  `/groups/invite/${encodeURIComponent(inviteCode)}`;
 
 /** S05 장치 점검(화상). S05-1에서 만든 면접(5.1)의 id를 들고 간다. */
 export const devicesPath = (sessionId: number) =>
@@ -73,8 +92,10 @@ export const resultPath = (sessionId: number) => `/interview/${sessionId}/result
  * S07-1 면접 다시보기(6.4). S07 [면접 다시보기]로 들어온다. S07 질문별 피드백의 [자세히 보기]는 그 질문 순서(seq)를 q로 붙여
  * 그 질문을 펼친 채로 연다.
  */
-export const replayPath = (sessionId: number, seq?: number) =>
-  `/interview/${sessionId}/replay${seq === undefined ? "" : `?q=${seq}`}`;
+export function replayPath(sessionId: number, seq?: number) {
+  const query = seq === undefined ? "" : `?q=${seq}`;
+  return `/interview/${sessionId}/replay${query}`;
+}
 
 /**
  * S03 지원서 선택을 그 지원서를 골라 둔 채로 연다. S04 [← 지원서 선택] · 지원서 쓰기(S03에서 온 경우) 저장 뒤에 쓴다.
@@ -91,15 +112,44 @@ export const applicationsPath = (page = 0) =>
  * 지원서 상세(4.2). 지원 관리 목록 줄 · 지원서 쓰기 저장 뒤(지원 관리에서 온 경우)로 들어온다.
  * page(0부터)는 면접 기록(4.6)의 쪽이다. 첫 쪽은 page를 붙이지 않는다.
  */
-export const applicationPath = (applicationId: number, page = 0) =>
-  `${ROUTES.applications}/${applicationId}${page > 0 ? `?page=${page}` : ""}`;
+export function applicationPath(applicationId: number, page = 0) {
+  const query = page > 0 ? `?page=${page}` : "";
+  return `${ROUTES.applications}/${applicationId}${query}`;
+}
+
+/** 지원서 쓰기를 연 그룹 화면. G02는 그때 고른 지원서 · 면접관 · 방식, G03은 초대 코드로 복귀한다 */
+export type GroupWriteFrom =
+  { applicationId: number; persona: Persona; mode: Mode } | { inviteCode: string };
 
 /** 지원서 쓰기를 어디서 열었는지. 저장 뒤 · [← 뒤로]가 이곳으로 돌아간다(사용자 결정 2026-10-29) */
-export type ApplicationWriteFrom = "applications" | "practice";
+export type ApplicationWriteFrom = "applications" | "practice" | GroupWriteFrom;
 
-/** 지원서 쓰기. S03 [+ 추가하기]로 열 때는 from=practice를 붙인다. */
-export const applicationNewPath = (from: ApplicationWriteFrom = "applications") =>
-  from === "practice" ? `${ROUTES.applicationNew}?from=practice` : ROUTES.applicationNew;
+/** 지원서 쓰기. S03 [+ 추가하기]는 from=practice, G02 · G03 [+ 추가하기]는 복귀할 그룹 화면의 값을 붙인다. */
+export function applicationNewPath(from: ApplicationWriteFrom = "applications") {
+  if (from === "applications") return ROUTES.applicationNew;
+  if (from === "practice") return `${ROUTES.applicationNew}?from=practice`;
+  if ("inviteCode" in from) {
+    return `${ROUTES.applicationNew}?from=invite&inviteCode=${encodeURIComponent(from.inviteCode)}`;
+  }
+  return `${ROUTES.applicationNew}?from=group&applicationId=${from.applicationId}&persona=${from.persona}&mode=${from.mode}`;
+}
+
+/** 지원서 쓰기 [← 뒤로]의 이동 위치 */
+export function applicationWriteBackPath(from: ApplicationWriteFrom) {
+  if (from === "applications") return ROUTES.applications;
+  if (from === "practice") return ROUTES.practice;
+  if ("inviteCode" in from) return groupInvitePath(from.inviteCode);
+  return groupNewPath(from.applicationId, from.persona, from.mode);
+}
+
+/** 지원서 쓰기 저장 뒤 이동 위치. 지원 관리는 새 지원서 상세, 그 밖에는 새 지원서를 선택한 화면이다 */
+export function applicationWriteSavedPath(from: ApplicationWriteFrom, applicationId: number) {
+  if (from === "applications") return applicationPath(applicationId);
+  if (from === "practice") return practiceSelectPath(applicationId, true);
+  // G03은 지원서 목록이 최신 작성순이고 첫 지원서를 선택하므로, 막 저장한 지원서가 선택되어 있다
+  if ("inviteCode" in from) return groupInvitePath(from.inviteCode);
+  return groupNewPath(applicationId, from.persona, from.mode);
+}
 
 /** S09 마이페이지의 스트릭 달력을 month(YYYY-MM) 달로 연다. */
 export const mypagePath = (month: string) => `${ROUTES.mypage}?month=${month}`;
@@ -108,8 +158,10 @@ export const mypagePath = (month: string) => `${ROUTES.mypage}?month=${month}`;
  * 연습 기록을 date(YYYY-MM-DD, 면접 시작일) 날짜 · page(0부터) 페이지로 연다. 첫 페이지는 page를 붙이지 않는다.
  * S09 스트릭 달력 날짜도 여기로 온다.
  */
-export const recordsPath = (date: string, page = 0) =>
-  `${ROUTES.records}?date=${date}${page > 0 ? `&page=${page}` : ""}`;
+export function recordsPath(date: string, page = 0) {
+  const pageQuery = page > 0 ? `&page=${page}` : "";
+  return `${ROUTES.records}?date=${date}${pageQuery}`;
+}
 
 /** S09 프로필 사진 ✎ → S09-1 설정의 프로필 사진 줄(모션 메모 S09) */
 export const PROFILE_IMAGE_ANCHOR = "profile-image";
@@ -133,6 +185,8 @@ export const PUBLIC_PATHS: readonly string[] = [
   ROUTES.landing,
   ROUTES.login,
   ROUTES.signup,
+  ROUTES.forgotPassword,
+  ROUTES.passwordReset,
   ROUTES.guestInquiry,
   ROUTES.guestInquiryNew,
   ROUTES.terms,
@@ -147,6 +201,7 @@ export const PUBLIC_PATHS: readonly string[] = [
 export const GUEST_ONLY_PATHS: readonly string[] = [
   ROUTES.login,
   ROUTES.signup,
+  ROUTES.forgotPassword,
   ROUTES.guestInquiry,
   ROUTES.guestInquiryNew,
 ];

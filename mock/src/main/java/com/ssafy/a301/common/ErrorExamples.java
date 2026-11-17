@@ -44,6 +44,12 @@ public final class ErrorExamples {
             { "title": "Unauthorized", "status": 401, "detail": "이메일 또는 비밀번호를 확인해 주세요.",
               "instance": "/api/v1/auth/login", "code": "LOGIN_FAILED" }\
             """;
+    public static final String LOGIN_LOCKED =
+            """
+            { "title": "Too Many Requests", "status": 429,
+              "detail": "로그인에 여러 번 실패했어요. 잠시 후 다시 시도해 주세요.",
+              "instance": "/api/v1/auth/login", "code": "LOGIN_LOCKED", "retryAfterSeconds": 900 }\
+            """;
     public static final String REFRESH_TOKEN_INVALID =
             """
             { "title": "Unauthorized", "status": 401, "detail": "다시 로그인해 주세요.",
@@ -68,6 +74,11 @@ public final class ErrorExamples {
             """
             { "title": "Conflict", "status": 409, "detail": "소셜 로그인 회원은 비밀번호가 없어요.",
               "instance": "/api/v1/users/me/password", "code": "PASSWORD_NOT_SET" }\
+            """;
+    public static final String INTERVIEW_IN_PROGRESS =
+            """
+            { "title": "Conflict", "status": 409, "detail": "진행 중인 면접을 끝낸 뒤 탈퇴할 수 있어요.",
+              "instance": "/api/v1/users/me", "code": "INTERVIEW_IN_PROGRESS" }\
             """;
     public static final String PRACTICE_ALARM_UNAVAILABLE =
             """
@@ -118,6 +129,11 @@ public final class ErrorExamples {
             """
             { "title": "Unauthorized", "status": 401, "detail": "가입 시간이 지났어요. 다시 로그인해 주세요.",
               "instance": "/api/v1/auth/oauth/signup", "code": "SIGNUP_TOKEN_INVALID" }\
+            """;
+    public static final String PASSWORD_RESET_TOKEN_INVALID =
+            """
+            { "title": "Bad Request", "status": 400, "detail": "비밀번호 재설정 링크가 만료됐어요. 다시 요청해 주세요.",
+              "instance": "/api/v1/auth/password-reset/confirm", "code": "PASSWORD_RESET_TOKEN_INVALID" }\
             """;
     public static final String SOCIAL_LINK_FAILED =
             """
@@ -220,6 +236,16 @@ public final class ErrorExamples {
             """
             { "title": "Conflict", "status": 409, "detail": "답변 없이 끝난 면접은 결과가 없어요.",
               "instance": "/api/v1/interview-sessions/55/result", "code": "NO_RESULT" }\
+            """;
+    public static final String RECORDING_NOT_FAILED =
+            """
+            { "title": "Conflict", "status": 409, "detail": "다시 합칠 수 있는 녹화가 아니에요.",
+              "instance": "/api/v1/interview-sessions/55/recording/retry", "code": "RECORDING_NOT_FAILED" }\
+            """;
+    public static final String RETRY_LIMIT_EXCEEDED =
+            """
+            { "title": "Conflict", "status": 409, "detail": "녹화를 다시 합칠 수 있는 횟수를 모두 썼어요.",
+              "instance": "/api/v1/interview-sessions/55/recording/retry", "code": "RETRY_LIMIT_EXCEEDED" }\
             """;
     public static final String GROWTH_REVIEW_NOT_FOUND =
             """

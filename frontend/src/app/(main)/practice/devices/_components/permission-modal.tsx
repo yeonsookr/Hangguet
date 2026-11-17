@@ -4,6 +4,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import Image from "next/image";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
+import { cycleTabFocus } from "@/components/cycle-tab-focus";
 import { MaskIcon } from "@/components/mask-icon";
 import { Spinner } from "@/components/spinner";
 import { useLockScroll } from "@/components/use-lock-scroll";
@@ -30,18 +31,19 @@ export function PermissionModal({
   open,
   rechecking,
   onRecheck,
-  switchingToChat,
+  switchingToChat = false,
   onChat,
   error,
-}: {
+}: Readonly<{
   open: boolean;
   rechecking: boolean;
   onRecheck: () => void;
-  switchingToChat: boolean;
-  onChat: () => void;
+  /** 채팅으로 바꾸는 중. 채팅으로 바꿀 수 없는 곳(그룹 대기실: 방식은 방장이 정함)이면 onChat을 주지 않는다 */
+  switchingToChat?: boolean;
+  onChat?: () => void;
   /** 채팅 면접으로 바꾸지 못했을 때 문구 */
   error?: string;
-}) {
+}>) {
   const reduce = useReducedMotion();
   const [step, setStep] = useState(0);
   const dialog = useRef<HTMLDivElement>(null);
@@ -60,16 +62,7 @@ export function PermissionModal({
     const buttons = [
       ...dialog.current.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
     ];
-    if (buttons.length === 0) return;
-    const first = buttons[0];
-    const last = buttons[buttons.length - 1];
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
+    cycleTabFocus(event, buttons);
   }
 
   const highlight = (index: number) => !reduce && step === index;
@@ -155,21 +148,23 @@ export function PermissionModal({
             )}
 
             <div className="flex w-full flex-col-reverse gap-2.5 sm:flex-row">
-              <ModalButton
-                tone="surface"
-                icon={
-                  <MaskIcon
-                    src="/devices/icon-message-square.svg"
-                    size={18}
-                    className="bg-text-1"
-                  />
-                }
-                onClick={onChat}
-                pending={switchingToChat}
-                disabled={rechecking}
-              >
-                채팅으로 면접 보기
-              </ModalButton>
+              {onChat && (
+                <ModalButton
+                  tone="surface"
+                  icon={
+                    <MaskIcon
+                      src="/devices/icon-message-square.svg"
+                      size={18}
+                      className="bg-text-1"
+                    />
+                  }
+                  onClick={onChat}
+                  pending={switchingToChat}
+                  disabled={rechecking}
+                >
+                  채팅으로 면접 보기
+                </ModalButton>
+              )}
               <ModalButton
                 tone="brand"
                 icon={<Image src="/devices/icon-rotate-cw.svg" alt="" width={18} height={18} />}
@@ -189,7 +184,7 @@ export function PermissionModal({
 }
 
 /** 주소창 예시(Figma Address Bar Example 18:4175 안: 자물쇠 · 주소 · 권한 팝오버 '카메라 허용 ▾') */
-function AddressBarExample({ lockOn, allowOn }: { lockOn: boolean; allowOn: boolean }) {
+function AddressBarExample({ lockOn, allowOn }: Readonly<{ lockOn: boolean; allowOn: boolean }>) {
   // 예시 주소는 지금 쓰는 사이트 주소로 보여 준다. 모달은 브라우저에서 권한 거부를 알아챈 뒤에만 그려진다.
   const host =
     typeof window === "undefined" ? "" : `${window.location.host}${window.location.pathname}`;
@@ -234,7 +229,7 @@ function ModalButton({
   pending,
   disabled,
   autoFocus,
-}: {
+}: Readonly<{
   tone: "surface" | "brand";
   icon: ReactNode;
   children: ReactNode;
@@ -242,7 +237,7 @@ function ModalButton({
   pending: boolean;
   disabled: boolean;
   autoFocus?: boolean;
-}) {
+}>) {
   return (
     <button
       type="button"

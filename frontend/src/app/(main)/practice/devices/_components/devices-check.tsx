@@ -5,7 +5,10 @@ import { useEffect, useState, useTransition, type FormEvent, type ReactNode } fr
 
 import { PracticeActionBar, PracticeNextButton } from "@/components/practice/practice-action-bar";
 import { PracticeSteps } from "@/components/practice/practice-steps";
+import { useVoiceCheck, type VoiceCheck } from "@/components/use-voice-check";
+import { CHECKING_TEXT, deviceText } from "@/lib/devices/device-text";
 import type { CheckStatus } from "@/lib/devices/media";
+import { PLAY_TEXT, RECORD_TEXT } from "@/lib/devices/voice-text";
 import { createSession, startSession } from "@/lib/interview/actions";
 import { preloadInterviewer } from "@/lib/interviewer/preload";
 import { modePath } from "@/lib/routes";
@@ -13,11 +16,10 @@ import { useInterviewerPreloadStore } from "@/stores/interviewer-preload-store";
 import type { SessionResponse } from "@/types/api";
 
 import { CameraPreview } from "./camera-preview";
-import { CheckRow, RowButton, type RowState } from "./check-row";
+import { CheckRow, RowButton, toRowState } from "./check-row";
 import { PermissionModal } from "./permission-modal";
 import { PlanProgress } from "./plan-progress";
 import { useDeviceCheck, type NetworkStatus } from "./use-device-check";
-import { useVoiceCheck, type VoiceCheck } from "./use-voice-check";
 
 // 기준: Figma S05 장치 점검(18:2333: 단계 4 · 왼쪽 카메라 미리보기 600 · 오른쪽 체크 목록(제목 26 · 카메라 · 마이크 · 스피커
 // · 네트워크 · 질문 준비) · [← 면접 방식] · [면접 시작 →]) · S05-E 권한 거부(18:4013)
@@ -25,51 +27,11 @@ import { useVoiceCheck, type VoiceCheck } from "./use-voice-check";
 // · 사용자 결정(2026-10-22: 면접관 3D 모델도 다 받아야 [면접 시작] 활성화)
 // · 기획 메모 S05-E(18:3468: [채팅으로 면접 보기] → S06-B) · Swagger 5.1 면접 만들기 · 5.4 면접 시작(Idempotency-Key)
 
-/** 체크 줄 설명(Figma S05 · S05-E 문구. 확인 중 · 장치 없음 · 사용 중 · 끊김 · 미지원은 Figma에 없어 새로 정함) */
-const DEVICE_TEXT = {
-  camera: { ok: "잘 보이고 있어요" },
-  mic: { ok: "목소리가 잘 들려요" },
-} as const;
-
-const FAILURE_TEXT: Record<Exclude<CheckStatus, "checking" | "ok">, string> = {
-  denied: "권한이 없어요",
-  missing: "장치를 찾을 수 없어요",
-  busy: "다른 앱이 사용 중이에요",
-  ended: "연결이 끊겼어요",
-  unsupported: "이 브라우저에서는 확인할 수 없어요",
-};
-
-/** 마이크 줄: 녹음 전 · 녹음 중 · 녹음 실패 문구(Figma에 없어 새로 정함). 녹음이 끝나면 Figma 문구 '목소리가 잘 들려요' */
-const RECORD_TEXT = {
-  idle: "녹음해서 목소리를 확인해요",
-  recording: "지금 말해 보세요",
-  failed: "녹음하지 못했어요",
-} as const;
-
-/** 스피커 줄: 재생 전 · 재생 중 · 재생 끝(확인 묻기) · 확인함 · 재생 실패 문구(Figma '면접관 목소리를 들어보세요' 대신 녹음한 목소리를 들려준다) */
-const PLAY_TEXT = {
-  ready: "녹음한 목소리를 들어보세요",
-  playing: "재생하고 있어요",
-  played: "잘 들렸나요?",
-  confirmed: "잘 들려요",
-  failed: "소리를 재생하지 못했어요",
-} as const;
-
 const NETWORK_TEXT: Record<NetworkStatus, string> = {
-  checking: "확인하고 있어요",
+  checking: CHECKING_TEXT,
   ok: "연결 상태 양호",
   offline: "인터넷 연결이 끊겼어요",
 };
-
-const rowState = (status: CheckStatus | NetworkStatus): RowState =>
-  status === "checking" ? "checking" : status === "ok" ? "ok" : "fail";
-
-const deviceText = (device: keyof typeof DEVICE_TEXT, status: CheckStatus) =>
-  status === "checking"
-    ? "확인하고 있어요"
-    : status === "ok"
-      ? DEVICE_TEXT[device].ok
-      : FAILURE_TEXT[status];
 
 export function DevicesCheck({
   sessionId,
@@ -175,7 +137,7 @@ export function DevicesCheck({
                 icon="/devices/icon-camera.svg"
                 title="카메라"
                 description={deviceText("camera", camera)}
-                state={rowState(camera)}
+                state={toRowState(camera)}
                 action={retryButton(camera)}
               />
               <CheckRow
@@ -192,7 +154,7 @@ export function DevicesCheck({
                 icon="/devices/icon-wifi.svg"
                 title="네트워크"
                 description={NETWORK_TEXT[network]}
-                state={rowState(network)}
+                state={toRowState(network)}
               />
             </ul>
 
@@ -251,9 +213,9 @@ function micRow(
   retry: ReactNode,
 ): RowProps {
   if (mic !== "ok") {
-    return { description: deviceText("mic", mic), state: rowState(mic), action: retry };
+    return { description: deviceText("mic", mic), state: toRowState(mic), action: retry };
   }
-  if (recorded) return { description: DEVICE_TEXT.mic.ok, state: "ok" };
+  if (recorded) return { description: deviceText("mic", "ok"), state: "ok" };
   switch (voice.status) {
     case "recording":
       return {

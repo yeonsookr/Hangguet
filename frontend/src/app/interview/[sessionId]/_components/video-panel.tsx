@@ -30,7 +30,7 @@ const WAVE_MIN_RATIO = 0.25;
 export const SILENT_TOAST_MS = 10_000;
 
 /** S06 화상: 오른쪽 위 내 카메라. 카메라가 없으면 사람 아이콘을 둔다. */
-export function SelfCamera({ stream }: { stream: MediaStream | null }) {
+export function SelfCamera({ stream }: Readonly<{ stream: MediaStream | null }>) {
   const video = useRef<HTMLVideoElement>(null);
   const cameraOn = Boolean(stream?.getVideoTracks().length);
 
@@ -76,7 +76,7 @@ export function VideoControls({
   submitting = false,
   locked = false,
   onSubmit,
-}: {
+}: Readonly<{
   level: MotionValue<number>;
   /** [답변 완료]를 누를 수 있다(질문이 있고 인식된 답변 글이 있으며 내는 중이 아님) */
   canSubmit?: boolean;
@@ -85,7 +85,7 @@ export function VideoControls({
   /** 면접관이 질문을 말하는 중(파형을 흐리게) */
   locked?: boolean;
   onSubmit?: () => void;
-}) {
+}>) {
   return (
     <div className="flex w-full items-center justify-end gap-3">
       <span className={locked ? "opacity-30" : undefined}>
@@ -108,7 +108,7 @@ export function VideoControls({
 }
 
 /** 마이크 소리 크기에 맞춰 움직이는 파형 */
-function Waveform({ level }: { level: MotionValue<number> }) {
+function Waveform({ level }: Readonly<{ level: MotionValue<number> }>) {
   return (
     <span aria-hidden data-testid="waveform" className="flex h-8 items-center gap-1">
       {WAVE_HEIGHTS.map((height, i) => (
@@ -118,7 +118,7 @@ function Waveform({ level }: { level: MotionValue<number> }) {
   );
 }
 
-function WaveBar({ height, level }: { height: number; level: MotionValue<number> }) {
+function WaveBar({ height, level }: Readonly<{ height: number; level: MotionValue<number> }>) {
   const scaled = useTransform(
     level,
     (value) => height * (WAVE_MIN_RATIO + (1 - WAVE_MIN_RATIO) * value),
@@ -129,43 +129,65 @@ function WaveBar({ height, level }: { height: number; level: MotionValue<number>
 }
 
 /**
- * 마이크 입력이 10초 넘게 0이면 화면 아래에 토스트를 띄우고, 소리가 다시 들어오면 내린다.
- * [마이크 확인](장치 점검 미니 모달)은 Figma에 모달 화면이 없어 글자만 둔다.
+ * 답할 차례(answering)에 마이크 입력이 10초 넘게 0이면 화면 아래에 토스트를 띄우고, 소리가 다시 들어오면 내린다.
+ * 답할 차례가 아니면(면접관이 질문을 말하는 중 · 답변을 내는 중 · 다음 질문을 기다리는 중) 세지 않고 토스트도 내리며,
+ * 답할 차례가 되면 그때부터 10초를 새로 센다(사용자 결정 2026-11-09: 말할 일이 없는 동안 마이크 안내를 띄우지 않는다).
+ * 카메라 · 마이크를 아예 받지 못한 동안(unavailable)은 답할 차례가 되면 10초를 기다리지 않고 바로 띄운다.
+ * [마이크 확인]을 누르면 장치 점검 미니 모달을 연다(onCheck, mic-check-modal.tsx).
  */
-export function MicToast({ level }: { level: MotionValue<number> }) {
+export function MicToast({
+  level,
+  answering,
+  unavailable = false,
+  onCheck,
+}: Readonly<{
+  level: MotionValue<number>;
+  /** 사용자가 답할 차례다. 이때만 소리 없는 시간을 센다 */
+  answering: boolean;
+  /** 카메라 · 마이크를 받지 못했다(useInterviewMedia). 답할 차례면 10초를 기다리지 않고 띄운다 */
+  unavailable?: boolean;
+  /** [마이크 확인]: 장치 점검 미니 모달을 연다 */
+  onCheck: () => void;
+}>) {
   const reduce = useReducedMotion();
   const [silent, setSilent] = useState(false);
-  // 소리 크기가 0이 된 때. 소리가 있으면 null
+  // 답할 차례가 바뀌면 떠 있던 토스트를 내린다(렌더 중 이전 값과 비교해 상태를 맞추는 React 권장 방식)
+  const [wasAnswering, setWasAnswering] = useState(answering);
+  if (answering !== wasAnswering) {
+    setWasAnswering(answering);
+    setSilent(false);
+  }
+  // 답할 차례에 소리 크기가 0이 된 때. 소리가 있거나 답할 차례가 아니면 null
   const since = useRef<number | null>(null);
+  const counting = useRef(answering);
 
   useMotionValueEvent(level, "change", (value) => {
     if (value > 0) {
       since.current = null;
       setSilent(false);
-    } else {
+    } else if (counting.current) {
       since.current ??= performance.now();
     }
   });
 
   // 소리 크기가 0에 머물면 change가 오지 않으므로, 1초마다 0이 이어진 시간을 확인한다.
   useEffect(() => {
-    if (level.get() === 0) since.current ??= performance.now();
+    counting.current = answering;
+    since.current = answering && level.get() === 0 ? performance.now() : null;
+    if (!answering) return;
     const timer = setInterval(() => {
       if (since.current !== null && performance.now() - since.current >= SILENT_TOAST_MS) {
         setSilent(true);
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [level]);
+  }, [level, answering]);
 
   return (
-    <div
-      role="status"
-      className="pointer-events-none fixed inset-x-0 bottom-11 z-30 flex justify-center px-4"
-    >
+    <output className="pointer-events-none fixed inset-x-0 bottom-11 z-30 flex justify-center px-4">
       <AnimatePresence>
-        {silent && (
-          <motion.div
+        {(silent || unavailable) && answering && (
+          <motion.span
             className="flex h-14 w-full max-w-[500px] items-center gap-2.5 rounded-2xl bg-[#191f28] px-[18px]"
             initial={reduce ? { opacity: 0 } : { opacity: 0, y: 40 }}
             animate={{ opacity: 1, y: 0 }}
@@ -177,13 +199,17 @@ export function MicToast({ level }: { level: MotionValue<number> }) {
               마이크 소리가 들리지 않아요
             </span>
             <span className="flex-1" />
-            <span className="text-sm leading-normal font-bold whitespace-nowrap text-brand">
+            <button
+              type="button"
+              onClick={onCheck}
+              className="pointer-events-auto shrink-0 cursor-pointer text-sm leading-normal font-bold whitespace-nowrap text-brand focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
+            >
               마이크 확인
-            </span>
-          </motion.div>
+            </button>
+          </motion.span>
         )}
       </AnimatePresence>
-    </div>
+    </output>
   );
 }
 
@@ -194,14 +220,17 @@ export function MicToast({ level }: { level: MotionValue<number> }) {
 export function AnswerNotice({
   message,
   action,
-}: {
+  assertive = action !== undefined,
+}: Readonly<{
   message: string;
   action?: { label: string; onClick: () => void; disabled?: boolean };
-}) {
+  /** 바로 읽어야 하는 알림(role=alert)인지. 기본은 버튼이 있을 때(오류 · 다시 시도). 안내에 버튼이 있으면 false로 준다 */
+  assertive?: boolean;
+}>) {
   const reduce = useReducedMotion();
   return (
     <motion.div
-      role={action ? "alert" : "status"}
+      role={assertive ? "alert" : "status"}
       className="flex min-h-14 w-full max-w-[500px] items-center gap-2.5 self-center rounded-2xl bg-[#191f28] px-[18px] py-3 tracking-[-0.2px]"
       initial={reduce ? { opacity: 0 } : { opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}

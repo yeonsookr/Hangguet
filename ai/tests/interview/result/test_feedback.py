@@ -1,8 +1,10 @@
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any, cast
 
 import pytest
+from company_taxonomy.talent_criteria import EXECUTIVE_CRITERIA, PRACTICAL_CRITERIA
 
 from app.common.answer import SttGap
 from app.common.gms import GmsBadOutputError, GmsClient, GmsResult, GmsUnavailableError
@@ -24,8 +26,6 @@ from app.interview.result.feedback import (
 from app.interview.scoring.judge import Criterion, StructureBrokenError
 from app.interview.talent import (
     ALL_CRITERIA,
-    EXECUTIVE_CRITERIA,
-    PRACTICAL_CRITERIA,
     Criteria,
     criteria_lines,
 )
@@ -89,18 +89,24 @@ class FakeChat:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "evaluate-feedback-v7"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "evaluate-feedback-v9"
 
 
 # 기준: AI 명세 4장 WRITING_FEEDBACK(면접관의 2장 인재상 기준 중 답변에 드러난 것을 중심으로,
-# 판정 결과의 관점은 짧게 작성)
+# 판정 결과의 관점은 짧게 작성 · 고칠 점은 판정 단계가 가장 낮은 항목의 부족점 하나)
 VIEWPOINT = "답변마다 다음 기준 중 답변에 드러난 것을 먼저 고르고, 그 기준을 중심으로 작성한다"
 SHOWN_FIRST = "- shownCriteria: 위 기준 중 답변에 드러난 기준의 이름을 그대로 작성한다"
 GOOD_POINT = (
-    "- goodPoint: shownCriteria가 있으면 그 기준 이름을 넣은 문장으로 시작하고, "
+    "- goodPoint: shownCriteria가 있으면 그 기준 이름을 넣되 기준 이름으로 문장을 시작하지 않고, "
     "판정 결과의 관점(직무 적합·논리·전달)은 그 뒤에 짧게 추가한다. "
     "shownCriteria가 비어 있으면 판정 결과의 관점에서 잘한 점을 작성하고, 비우지 않는다"
 )
+IMPROVE_ONE = (
+    "- improvePoint는 판정 단계가 가장 낮은 항목"
+    "(같으면 LOGIC, JOB_FIT, COVER_LETTER, DELIVERY 순)의 "
+    "판정 이유가 지적한 부족점 하나만 골라"
+)
+NO_DETAIL_DEMAND = "답변에 나온 수치 · 설정값의 세부 근거를 더 밝히라고 요구하지 않는다"
 NOT_SHOWN = "답변에서 보여 줄 수 있었던 기준의 이름을 그대로 넣어 보여 줄 방법을 작성한다"
 FACT_BASED = "위 기준에 대한 평가는 답변에 드러난 사실을 근거로 작성"
 
@@ -123,6 +129,8 @@ def test_feedback_centers_interviewer_criteria(
     assert not any(name in system for name, _ in other)
     assert SHOWN_FIRST in system
     assert GOOD_POINT in system
+    assert IMPROVE_ONE in system
+    assert NO_DETAIL_DEMAND in system
     assert NOT_SHOWN in system
     assert FACT_BASED in system
     assert '"shownCriteria": ["..."]' in system
@@ -174,7 +182,8 @@ def test_inconsistent_answers_are_sent_together_with_consistency_instruction() -
         persona=Persona.COFFEE_CHAT,
     )
     system, user = (m["content"] for m in build_feedback_messages(session))
-    assert "팀장으로" in user and "팀원으로" in user
+    assert "팀장으로" in user
+    assert "팀원으로" in user
     assert "답변끼리 서로 어긋나는 내용" in system
     assert "어긋난 답변의 improvePoint" in system
 
@@ -232,8 +241,9 @@ ONE_ANSWER = [{"seq": 1, "goodPoint": "좋음", "improvePoint": "개선"}]
     ],
 )
 def test_broken_feedback_is_rejected(broken: Mapping[str, Any]) -> None:
+    response = result(broken)
     with pytest.raises(StructureBrokenError):
-        parse_feedback(result(broken), SESSION)
+        parse_feedback(response, SESSION)
 
 
 @pytest.mark.parametrize(
@@ -401,8 +411,9 @@ def test_text_limit_counts_unicode_code_points(field: str, length: int) -> None:
             feedback.summary if field == "summary" else feedback.comments[Criterion(field)]
         ) == text
     else:
+        response = result(content)
         with pytest.raises(StructureBrokenError):
-            parse_feedback(result(content), SESSION)
+            parse_feedback(response, SESSION)
 
 
 @pytest.mark.parametrize("field", ["goodPoint", "improvePoint"])
@@ -410,8 +421,9 @@ def test_text_limit_counts_unicode_code_points(field: str, length: int) -> None:
 def test_answer_feedback_requires_nonblank_text(field: str, value: Any) -> None:
     content = reply()
     content["answers"][0][field] = value
+    response = result(content)
     with pytest.raises(StructureBrokenError):
-        parse_feedback(result(content), SESSION)
+        parse_feedback(response, SESSION)
 
 
 def test_nonconsecutive_sequences_and_response_order_map_to_original_answer_ids() -> None:
@@ -459,8 +471,9 @@ def test_long_headline_is_retried_then_cut() -> None:
 
 def test_headline_within_limit_is_kept() -> None:
     assert parse_feedback(result(reply(headline="가" * 30)), SESSION).headline == "가" * 30
+    blank = result(reply(headline=" "))
     with pytest.raises(StructureBrokenError):
-        parse_feedback(result(reply(headline=" ")), SESSION)
+        parse_feedback(blank, SESSION)
 
 
 def test_earlier_summaries_of_the_day_are_sent() -> None:
@@ -482,3 +495,47 @@ def test_stt_gaps_are_shown_with_instruction_not_to_criticize() -> None:
     without = build_feedback_messages(SESSION)
     assert all("음성 인식" not in m["content"] for m in without)
     assert all("앞뒤의 말 중단·반복" not in m["content"] for m in without)
+
+
+# 기준: AI 명세 4장 회사 정보 반영·8장 회사 카드
+CARD = {
+    "talent": [{"title": "주도적 실행", "criterion": "책임·주도성", "details": ["끝까지"]}],
+    "direction": [{"summary": "클라우드 전환", "quote": "클라우드로 전환한다"}],
+    "market": [{"summary": "결제 속도 경쟁"}],
+    "recent": [{"summary": "결제 지연 장애", "published": "2026-11-03"}],
+}
+
+
+@pytest.mark.parametrize(
+    ("persona", "sections"),
+    [
+        (Persona.DEVIL, ["talent", "recent"]),
+        (Persona.COFFEE_CHAT, ["direction", "market", "recent"]),
+        (Persona.DUCK, ["talent", "direction", "market", "recent"]),
+    ],
+)
+def test_company_card_sections_of_interviewer_are_added(
+    persona: Persona, sections: list[str]
+) -> None:
+    """면접관별로 질문 생성과 같은 카드 칸을 카드 값 그대로 전달한다."""
+    system, user = build_feedback_messages(replace(SESSION, persona=persona, company_card=CARD))
+
+    block = user["content"].split("[회사 정보(회사 카드)]\n")[1]
+    assert json.loads(block) == {key: CARD[key] for key in sections}
+    assert "핵심 부족점을 먼저 다루고, 회사 연결은 그 뒤에 덧붙인다" in system["content"]
+    assert (
+        "회사 연결은 한 면접에서 회사 상황과 가장 직접 이어지는 답변 1~2개에만" in system["content"]
+    )
+    assert "주어지지 않은 회사 사실은 작성하지 않는다" in system["content"]
+
+
+@pytest.mark.parametrize(
+    "card", [None, {"talent": CARD["talent"]}], ids=["no-card", "no-interviewer-section"]
+)
+def test_feedback_without_usable_card_has_no_company_rules(card: dict[str, Any] | None) -> None:
+    """카드가 없거나 면접관이 사용하는 칸이 없으면 회사 정보 없이 작성한다."""
+    system, user = build_feedback_messages(replace(SESSION, company_card=card))
+
+    assert "[회사 정보" not in user["content"]
+    assert system["content"] == feedback_system(SESSION.persona)
+    assert "회사 정보가 주어지면" not in system["content"]

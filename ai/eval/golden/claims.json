@@ -1,0 +1,442 @@
+{
+  "promptVersion": "plan-v6",
+  "generatedAt": "2026-11-13T05:41:53+00:00",
+  "claims": {
+    "be1": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "중고거래 서비스 '모아장터'에서 상품 목록과 채팅 알림 API를 맡았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "상품 목록 API가 1.5초까지 느려진 원인이 상품마다 판매자 정보를 따로 조회하는 N+1 문제임을 확인했습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "페치 조인과 필요한 컬럼 조회로 상품 목록 API 응답 시간을 0.2초로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 4,
+          "talentCriteria": [
+            "전문성·성장",
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "채팅 알림 발송을 메시지 큐로 분리해 전송 응답을 3초에서 0.4초로 낮췄습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 5,
+          "talentCriteria": [
+            "도전·혁신",
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "구현 전에 API 명세를 작성하고 함께 검토하자고 제안했으며, Swagger 문서 기반 목 서버를 제공했습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 8,
+          "talentCriteria": [
+            "협력·소통",
+            "책임·주도성"
+          ]
+        },
+        {
+          "id": "c6",
+          "text": "API 형식으로 인한 수정 요청을 스프린트당 12건에서 2건으로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 9,
+          "talentCriteria": [
+            "실행·성과",
+            "협력·소통"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "be2": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "타임세일 기능에서 재고 50개 상품에 동시 주문이 몰려 초과 판매 21건이 발생한 문제를 경험했습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "책임·주도성"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "DB 비관적 락으로 재고 정합성을 맞췄으나 락 대기로 초당 처리량이 280건에 머문 문제를 확인했습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "재고 차감을 Redis 원자 연산으로 옮기고 주문 저장을 분리해 초과 판매 0건과 초당 1,200건 처리로 개선했습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 4,
+          "talentCriteria": [
+            "도전·혁신",
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "코드 리뷰를 통해 탈취된 리프레시 토큰이 계속 재발급될 수 있는 보안 문제를 지적받았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "협력·소통",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "리프레시 토큰을 한 번 사용하면 새 토큰으로 교체하고, 이미 사용한 토큰이 재사용되면 해당 사용자의 모든 토큰을 끊도록 구현했습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "성실·정확·품질",
+            "책임·주도성"
+          ]
+        },
+        {
+          "id": "c6",
+          "text": "보안은 기능 개발 후가 아니라 설계 단계부터 함께 검토해야 한다는 점을 배웠습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 8,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "fe1": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "캠핑장 예약 서비스 '모두의캠핑'에서 메인 화면을 맡았다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": []
+        },
+        {
+          "id": "c2",
+          "text": "Lighthouse 측정에서 LCP 3.9초의 원인을 최적화되지 않은 대표 이미지와 클라이언트에서 데이터를 받아 그리는 구조로 분석했다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "이미지 크기와 압축 형식을 변경하고 초기 데이터를 서버에서 렌더링하도록 바꿔 LCP를 1.6초로 줄였다.",
+          "type": "NUMBER",
+          "sentenceNo": 4,
+          "talentCriteria": [
+            "도전·혁신",
+            "고객·사용자 중심"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "예약 화면에서 날짜 변경 시 전체 화면이 다시 그려져 입력이 끊기는 문제를 해결했다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "고객·사용자 중심"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "전역 상태를 기능별로 나누고 필요한 값만 구독하도록 변경했다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "전문성·성장",
+            "도전·혁신"
+          ]
+        },
+        {
+          "id": "c6",
+          "text": "React Profiler 확인 결과 날짜 변경 시 다시 그려지는 컴포넌트를 48개에서 6개로 줄였다.",
+          "type": "NUMBER",
+          "sentenceNo": 8,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "fe2": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "학습 기록 대시보드 '스터디로그'에서 1년 치 학습 기록 1만 건을 표와 차트로 보여 주는 화면을 맡았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "가상 스크롤을 적용해 첫 렌더링 시간을 2.8초에서 0.3초로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장",
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "자주 쓰는 컴포넌트 12개를 공용 컴포넌트로 정리하고 타입스크립트로 속성을 정의해 잘못된 사용을 미리 막았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "QA에서 UI 관련 버그를 스프린트당 평균 9건에서 3건으로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "ai1": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "건강 상담 챗봇 프로젝트에서 의료 안내 문서를 검색해 답하는 RAG 구조를 맡았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "질문 200개와 기대 답변으로 평가 세트를 만들고, 답변마다 근거 문서를 표시하며 근거가 없으면 답하지 않도록 프롬프트를 변경했습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "성실·정확·품질",
+            "책임·주도성"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "평가 세트에서 근거 없는 답변 비율을 18퍼센트에서 4퍼센트로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 8,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "ai2": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "쇼핑몰 리뷰 분석 프로젝트에서 리뷰를 긍정, 부정, 배송 불만으로 분류하는 모델을 맡았다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "클래스 가중치 조정과 데이터 보강으로 배송 불만 분류의 F1 점수를 0.61에서 0.83으로 높였다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "실행·성과",
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "리뷰 요약 기능에 LLM을 사용하며 월 API 비용이 예상의 두 배 가까이 발생하는 문제를 경험했다.",
+          "type": "NUMBER",
+          "sentenceNo": 5,
+          "talentCriteria": [
+            "유연·적응·개방"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "같은 상품의 요약을 리뷰가 20개 늘어날 때만 재생성하도록 캐시를 적용하고, 프롬프트의 불필요한 예시를 줄여 입력 토큰을 절감했다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "도전·혁신",
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "팀원 3명이 샘플 50개를 비교 평가해 요약 품질이 유지되는 것을 확인했고, 비용을 42퍼센트 줄였다.",
+          "type": "NUMBER",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "da1": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "배달 주문 로그로 매장별 매출 지표를 만드는 파이프라인을 맡았습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "전문성·성장",
+            "책임·주도성"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "날짜와 지역 파티션 및 증분 처리 방식으로 변경해 일 배치 시간을 2시간에서 25분으로 줄였습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장",
+            "실행·성과"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "앱 재전송으로 동일 주문 이벤트가 두 번 적재되어 매출이 부풀려지는 문제를 확인했습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 5,
+          "talentCriteria": [
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "이벤트 ID를 기준으로 확인한 결과 약 2.4퍼센트의 주문 이벤트가 중복되었습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "이벤트 ID가 이미 있으면 갱신하도록 적재 방식을 바꿔 재실행해도 결과가 같도록 만들었습니다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c6",
+          "text": "이후 중복 적재를 0건으로 만들었습니다.",
+          "type": "NUMBER",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "실행·성과",
+            "성실·정확·품질"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    },
+    "da2": {
+      "claims": [
+        {
+          "id": "c1",
+          "text": "배송 차량 위치를 실시간으로 보여 주는 대시보드 프로젝트에서 Kafka로 들어오는 위치 이벤트 처리를 맡았다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 2,
+          "talentCriteria": [
+            "전문성·성장"
+          ]
+        },
+        {
+          "id": "c2",
+          "text": "통신 재연결 후 늦게 도착한 위치 이벤트로 차량이 거꾸로 움직여 보이는 문제를 이벤트 발생 시각 정렬과 10분 지연 이벤트 허용 기준으로 해결했다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 3,
+          "talentCriteria": [
+            "전문성·성장",
+            "성실·정확·품질"
+          ]
+        },
+        {
+          "id": "c3",
+          "text": "지역별 배송 현황 쿼리 시간이 12초 걸려 관제 화면이 자주 멈추는 문제를 확인했다.",
+          "type": "NUMBER",
+          "sentenceNo": 5,
+          "talentCriteria": [
+            "고객·사용자 중심"
+          ]
+        },
+        {
+          "id": "c4",
+          "text": "원본 테이블을 매번 집계하던 방식을 5분마다 지역별 집계 테이블을 미리 생성하고 화면에서 이를 읽는 방식으로 변경했다.",
+          "type": "EXPERIENCE",
+          "sentenceNo": 6,
+          "talentCriteria": [
+            "전문성·성장",
+            "고객·사용자 중심"
+          ]
+        },
+        {
+          "id": "c5",
+          "text": "지역별 배송 현황 쿼리 시간을 1.5초로 줄이고 관제 팀이 새로고침 없이 현황을 볼 수 있게 했다.",
+          "type": "NUMBER",
+          "sentenceNo": 7,
+          "talentCriteria": [
+            "실행·성과",
+            "고객·사용자 중심"
+          ]
+        }
+      ],
+      "modelVersion": "gpt-5.6-terra"
+    }
+  }
+}

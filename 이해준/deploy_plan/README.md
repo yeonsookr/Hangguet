@@ -33,7 +33,7 @@
 
 | 항목 | 내용 | 왜 |
 |---|---|---|
-| 운영 서버 | SSAFY가 준 **Lightsail 1대에 모두 올린다**(4코어 · 15GB · 320GB, Ubuntu 24.04) **[결정]**. BE · AI · DB · FE · 미디어 서버가 모두 이 서버에 있다. SSAFY 계정 서버라 pem 키와 IP만 받는다 | 서버 비용이 0이고, 지금 서비스 규모에는 한 대로 충분하다. 문제가 생기면 그때 나눈다(1.1 모놀리식) |
+| 운영 서버 | SSAFY가 준 **SSAFY EC2 1대에 모두 올린다**(`t3.xlarge`, 4코어 · 15GB · 320GB, Ubuntu 24.04) **[결정]**. BE · AI · DB · FE · 미디어 서버가 모두 이 서버에 있다(11/07부터 AI 에이전트 · Egress만 우리 계정 ASG로 뗐다, 3.2). SSAFY 계정 서버라 pem 키와 IP만 받는다 | 서버 비용이 0이고, 지금 서비스 규모에는 한 대로 충분하다. 문제가 생기면 그때 나눈다(1.1 모놀리식) |
 | 서버 역할 | ① 미디어 서버: WebRTC 전부(음성·영상 중계, 저장, 파일 추출) ② AI: STT · TTS · Jev · LLM(면접) ③ BE: CRUD ④ FE: 클라이언트 **[결정]** | 역할을 나눠 두면 나중에 서버를 분리할 때 경계가 이미 정해져 있다 |
 | 미디어 서버 | **운영: LiveKit 셀프 호스팅 · 개발: LiveKit Cloud** **[결정]**(4.0) | 운영: WebRTC 중계 · 녹화를 직접 만들지 않고, 서버 비용 없이 지급 서버에 올리기 위해. 개발: 개발 서버(미니PC)가 이중 NAT 뒤에 있어 바깥에서 미디어 포트로 들어올 수 없기 때문 |
 | 예산 | 인프라 $100(외부 API 비용 제외). 서버 비용이 없으므로 S3에만 쓴다. 운영 이미지는 Docker Hub에 둔다(8장) | 서버가 무료라 예산은 저장소와 예비비로 남긴다 |
@@ -41,7 +41,7 @@
 | MVP에 넣는 것 | 면접방(LiveKit) · TURN · 서버 녹화(LiveKit Egress) · 다시보기 · 모니터링 **[결정]** | TURN: 시연 장소(강의실) 네트워크에서도 면접방이 열려야 한다. 녹화 · 다시보기: 화면 설계(S07-1)의 핵심 기능이다. 모니터링: 문제가 생겼을 때 원인을 알아야 서버 분리 · 확장을 판단할 수 있다 |
 | MVP 범위 밖 | SQS · 공시 적재 worker, 공시 파이프라인(Airflow · Spark · MinIO, 로컬 PC에서 고도화 때), LLM 꼬리질문(질문은 면접 전에 만든 5개로 고정) **[결정]** | 공시 파이프라인은 고도화 기능이다. 꼬리질문을 빼면 면접 중 LLM 호출이 없어져 응답 지연과 실패 지점이 줄어든다 |
 
-> 11/03 확인: 운영 서버의 인스턴스 정보(IMDS)로는 Lightsail이 아니라 **SSAFY 계정의 EC2 `t3.xlarge`**다(계정 번호가 우리 계정과 다르다). 이 문서는 팀에서 불러 온 이름대로 "Lightsail"로 적는다. 기준치(vCPU당 40%)는 같지만 T3 EC2는 크레딧 모드가 unlimited일 수 있어, 3.1 「CPU 버스트」의 "40%로 묶인다"는 SSAFY에 확인이 필요하다([에이전트 오토스케일링 계획](../agent_autoscale_plan/README.md) 11장)
+> 11/03 확인: 운영 서버의 인스턴스 정보(IMDS)로는 Lightsail이 아니라 **SSAFY 계정의 EC2 `t3.xlarge`**다(계정 번호가 우리 계정과 다르다). 처음에는 Lightsail로 알고 적었으나 이 문서는 **"SSAFY EC2"로 통일한다**(11/07). T3 EC2는 크레딧 모드가 unlimited일 수 있어, 3.1 「CPU 버스트」의 "40%로 묶인다"는 SSAFY에 확인이 필요하다([에이전트 오토스케일링 계획](../agent_autoscale_plan/README.md) 11장)
 
 pem과 IP만 받으므로 우리가 쓸 수 **없는** 것: IAM 역할, SSM, 스냅샷, 플랜(크기) 변경. 방화벽은 서버 안의 `ufw`로 우리가 관리한다(5.2).
 
@@ -93,29 +93,34 @@ AI 서버가 필요한 기능을 계약된 API 형태로 제공하면, AI 서버
 브라우저
   ├─ https://hangguet.co.kr ──────── TCP 443 ─────────────┐ (Cloudflare는 DNS만, 프록시 끔)
   ├─ wss://rtc.hangguet.co.kr ────── TCP 443 ─────────────┤ (시그널링)
-  ├─ UDP 7882 / TCP 7881 ─────────────────────────────────┼─▶ (미디어, Lightsail 공인 IP로 직접)
+  ├─ UDP 7882 / TCP 7881 ─────────────────────────────────┼─▶ (미디어, 메인 서버 공인 IP로 직접)
   └─ turn.hangguet.co.kr UDP 3478 / TLS 443 ──────────────┼─▶ (TURN: 위 두 포트가 막힌 네트워크용)
                                                           ▼
-┌─ Lightsail (SSAFY 지급) ────────────────────────────────────────────────────┐
+┌─ 메인 서버 (SSAFY 계정 EC2 t3.xlarge) ──────────────────────────────────────┐
 │  Nginx 443(SNI로 나눔) ─┬─▶ 앱 ─▶ FE ─▶ BE ─▶ PostgreSQL · Redis             │
 │                         ├─▶ LiveKit(7880, rtc.)                              │
 │                         ├─▶ Grafana (grafana.hangguet.co.kr, Grafana 로그인) │
 │                         └─▶ LiveKit TURN/TLS(turn., TLS를 풀지 않고 넘김)     │
 │                                                                              │
-│  LiveKit ◀── UDP 7882 · TCP 7881 ── 브라우저(카메라 · 마이크 / 면접관 음성)   │
-│     ▲                                                                        │
-│     └──▶ AI 에이전트 ─▶ Soniox(STT) · ElevenLabs(TTS) · Jev                   │
-│              └─ 질문 시작 · 답변 ─▶ Redis 결과 큐 ─▶ BE                       │
-│                                                                              │
-│  LiveKit ─▶ Egress(트랙 녹화, 화상만) ─▶ S3 recordings/raw/                  │
+│  LiveKit ◀── UDP 7882 · TCP 7881 ── 브라우저 · 에이전트 · Egress(미디어)      │
 │  Redis 큐 ─▶ AI 분석 작업자 ─▶ GMS · ffmpeg(녹화 합치기) ─▶ S3               │
 │                   └─ 플랜 · 채점 · 결과 · 진행 상태 ─▶ Redis 결과 큐 ─▶ BE      │
-│  Prometheus ◀─ node-exporter · cAdvisor · LiveKit · Egress 지표 ─▶ Grafana    │
+│  Prometheus · Loki ◀─ 서버 · 컨테이너 · LiveKit 지표, 로그 ─▶ Grafana         │
 │  GitLab 러너(protected) ─▶ Docker Hub에서 이미지 pull ─▶ docker compose up    │
+│                                                                              │
+│  Tailscale IP에만: LiveKit 7880 · Redis 6379 · Prometheus 9090 · Loki 3100     │
+└───────────────▲──────────────────────────────────────────────────────────────┘
+                │ Tailscale(시그널링 · 큐 · 지표 · 로그). 미디어는 공인 IP UDP 7882
+┌─ 우리 AWS 계정 ($100) ───────────────────────────────────────────────────────┐
+│  에이전트 ASG a301-prod-agent (t3.small, 1~3대, 평균 CPU 40%로 늘고 줌)       │
+│    AI 에이전트 ─▶ Soniox(STT) · ElevenLabs(TTS) · Jev · GMS(꼬리질문)         │
+│        └─ 질문 시작 · 답변 ─▶ Redis 결과 큐 ─▶ BE                             │
+│  Egress ASG a301-prod-egress-node (t3.medium, 1~2대, 평균 CPU 40%)           │
+│    Egress(트랙 녹화, 화상만) ─▶ S3 recordings/raw/                            │
+│  인스턴스마다 Alloy ─▶ 메인 서버 Prometheus(원격 쓰기) · Loki                  │
+│  S3: 프로필 사진 · 녹화 · 백업                                                 │
 └──────────────────────────────────────────────────────────────────────────────┘
-        │ 프로필 사진 · 녹화 · 백업
-        ▼
-우리 AWS 계정 ($100): S3          Docker Hub: 운영 이미지(비공개 저장소)
+Docker Hub: 운영 이미지(비공개 저장소)
 ```
 
 요청이 흐르는 길:
@@ -123,11 +128,11 @@ AI 서버가 필요한 기능을 계약된 API 형태로 제공하면, AI 서버
 1. **화면 · CRUD**: 브라우저 → Nginx(443) → FE → BE → PostgreSQL · Redis. FE는 API를 서버에서만 부르고(`API_BASE_URL`), BE를 내부 네트워크로 바로 부른다
 2. **면접방 입장**: 브라우저 → Nginx → FE → BE. BE가 면접 상태를 확인하고 **LiveKit 입장 토큰**을 발급한다(방 = 면접, 참가자 = 회원). AI 에이전트를 그 방에 배정한다. 화상 · 채팅 모두 입장한다. 채팅은 마이크 · 카메라를 켜지 않고 면접관 음성(TTS)만 받는다 **[결정]**
 3. **시그널링**: 브라우저 → Nginx(443) → LiveKit 7880 (`wss://rtc.hangguet.co.kr`)
-4. **미디어**: 브라우저 ⇄ Lightsail 공인 IP UDP 7882(막히면 TCP 7881, 그것도 막히면 TURN: UDP 3478 → TLS 443) ⇄ LiveKit
-5. **면접 진행**: LiveKit → AI 에이전트(사용자 음성 구독) → STT → Jev → LiveKit → 브라우저. 질문은 면접 전에 만든 플랜의 5개를 TTS로 읽어 면접관 음성으로 발행한다(면접 중 LLM 호출 없음). 리액션은 LiveKit 데이터 메시지로 브라우저에 보내고, 브라우저가 아바타를 움직인다. 질문을 말하기 시작한 시각과 인식한 답변은 에이전트가 Redis 결과 큐로 보내고 BE가 저장한다. 채팅은 STT 없이 화면이 답변 글을 BE에 보낸다
+4. **미디어**: 브라우저 ⇄ 메인 서버 공인 IP UDP 7882(막히면 TCP 7881, 그것도 막히면 TURN: UDP 3478 → TLS 443) ⇄ LiveKit
+5. **면접 진행**: LiveKit → AI 에이전트(사용자 음성 구독) → STT → Jev → LiveKit → 브라우저. 에이전트는 우리 계정의 에이전트 ASG 인스턴스에서 돌고, Tailscale로 LiveKit 7880에 작업자로 등록한다. 미디어는 메인 서버 공인 IP UDP 7882로 주고받는다(사설 IP 미디어는 TURN 사용자에게서 깨진다). 질문은 면접 전에 만든 플랜의 5개를 TTS로 읽어 면접관 음성으로 발행한다(면접 중 LLM 호출 없음). 리액션은 LiveKit 데이터 메시지로 브라우저에 보내고, 브라우저가 아바타를 움직인다. 질문을 말하기 시작한 시각과 인식한 답변은 에이전트가 Redis 결과 큐로 보내고 BE가 저장한다. 채팅은 STT 없이 화면이 답변 글을 BE에 보낸다
 6. **채점 · 결과**: BE가 필요한 데이터를 담아 Redis 작업 큐에 넣고, AI 분석 작업자가 GMS로 처리해 진행 상태와 결과를 Redis 결과 큐에 넣는다. BE가 꺼내 DB와 Redis 진행 상태에 쓴다. 화면은 2초마다 BE에 상태를 묻는다(지금 명세와 같음)
-7. **녹화 · 다시보기(화상만)**: 면접이 시작되면 BE가 Egress 녹화를 시작한다 → Egress가 트랙(사용자 영상 · 음성, 면접관 음성)을 S3 `recordings/raw/`에 바로 올린다 → 면접이 끝나면 AI 분석 작업자가 ffmpeg로 하나의 mp4로 합쳐 `recordings/`에 올리고, Redis 결과 큐로 완료를 알린다(BE가 DB에 기록) → 다시보기(6.4)는 BE가 준 Presigned URL로 브라우저가 S3에서 바로 재생한다(4.3)
-8. **모니터링**: Prometheus가 서버 · 컨테이너 · LiveKit · Egress 지표를 모으고, 팀원은 `grafana.hangguet.co.kr`(Grafana 자체 로그인)로 본다(3.3)
+7. **녹화 · 다시보기(화상만)**: 면접이 시작되면 BE가 Egress 녹화를 시작한다(LiveKit이 Redis로 Egress ASG 인스턴스에 요청을 넘긴다) → Egress가 트랙(사용자 영상 · 음성, 면접관 음성)을 S3 `recordings/raw/`에 바로 올린다 → 면접이 끝나면 AI 분석 작업자가 ffmpeg로 하나의 mp4로 합쳐 `recordings/`에 올리고, Redis 결과 큐로 완료를 알린다(BE가 DB에 기록) → 다시보기(6.4)는 BE가 준 Presigned URL로 브라우저가 S3에서 바로 재생한다(4.3)
+8. **모니터링**: Prometheus가 서버 · 컨테이너 · LiveKit 지표를 모으고, ASG 인스턴스는 Alloy가 에이전트 · Egress · 인스턴스 지표와 로그를 Tailscale로 보낸다(원격 쓰기 · Loki). 팀원은 `grafana.hangguet.co.kr`(Grafana 자체 로그인)로 본다(3.3)
 
 외부 API 키(Soniox · ElevenLabs · Jev · GMS)는 모두 서버(AI)에만 있다. 브라우저는 외부 서비스에 직접 붙지 않는다.
 
@@ -138,6 +143,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 - **모두 서버로 직접, Cloudflare는 DNS만**: 처음에는 웹 · 시그널링을 Cloudflare Tunnel로 받았지만, 한국 사용자 요청이 미국 거점(라스베이거스)을 거쳐 느려져 직접 받도록 바꿨다(11/06, 5.1). 443 하나를 웹과 TURN/TLS가 같이 쓰므로 Nginx가 도메인 이름(SNI)으로 나눈다
 - **질문은 미리 만든 5개**: 면접 중에는 STT · Jev · TTS만 돌아 응답이 빠르고, LLM 장애가 면접 진행을 막지 않는다
 - **녹화는 끝난 뒤 합친다**: 면접 중에는 원본만 저장하고 무거운 작업(합치기)은 면접이 끝난 뒤 큐로 돌려, 면접 중 서버 부담을 줄인다
+- **에이전트 · Egress는 우리 계정 ASG로 뗐다(11/07)**: 부하 테스트에서 면접 중 CPU를 가장 많이 쓰는 두 서비스였다. 떼면 면접 수에 따라 대수가 늘고 줄며, 메인 서버 CPU는 웹 · BE · LiveKit에 돌아간다. 메인 서버가 SSAFY 계정이라 VPC로 이을 수 없어 Tailscale로 잇는다. 설계 · 시험 결과 · 되돌리기는 [오토스케일링 계획](../agent_autoscale_plan/README.md), 실행 키트는 [`deploy/asg/`](../../deploy/asg/README.md)다
 
 ## 3. 서버 구성
 
@@ -152,7 +158,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | 시간대 | `Asia/Seoul`로 바꿔 둠 | 서버 로그와 매일 돌릴 DB 백업 시각을 한국 시간으로 읽기 위해. 앱은 이미 한국 시간으로 응답하므로 영향 없다 |
 | 셋팅 결과 | Ubuntu 24.04.4 · 4코어 · 15GB(처음 사용 약 0.6GB) · 디스크 309GB · 공인 IP `13.209.81.168`. Docker 29.9 + Compose v5.6(공식 저장소, 기본 로그 10MB × 3). 배포 폴더 `/opt/a301`(러너 계정 전용) | 기본 셋팅 기록. 다시 만들 일이 생기면 이 값과 비교한다 |
 | 로그 | json-file 10MB × 3(개발 서버와 같음) | 로그가 디스크를 채우지 않게 한다 |
-| CPU 버스트 | Lightsail 플랜은 버스트형이다. 이 서버는 Linux $84 플랜(4 vCPU · 16GB · 320GB)이고 **기준치는 vCPU당 40%**다(AWS 문서 [Baseline CPU performance](https://docs.aws.amazon.com/lightsail/latest/userguide/baseline-cpu-performance.html)). 2023-06-29 이전에 만든 서버는 같은 플랜이라도 22.5%인데, 이 서버는 2026-10-21(UTC)에 처음 부팅했다(`/var/log/cloud-init.log` 첫 줄, 11/02 확인). 평균 CPU가 40%를 넘는 동안 크레딧을 쓰고, 다 쓰면 40%로 묶여 서버 전체가 느려진다. 크레딧은 24시간 동안 모을 수 있는 양까지만 쌓인다 | 동시 면접 수를 정할 때 이 기준치가 상한이 된다. 크레딧 잔량은 SSAFY 계정 콘솔에서만 보이므로, 서버에서는 CPU `steal` 증가로 간접 확인한다 |
+| CPU 버스트 | SSAFY EC2(`t3.xlarge`, 4 vCPU · 16GB)는 버스트형이고 **기준치는 vCPU당 40%**다. 평균 CPU가 40%를 넘는 동안 크레딧을 쓴다. 크레딧 모드가 standard면 다 쓴 뒤 40%로 묶여 서버 전체가 느려지고, unlimited면 묶이지 않는 대신 SSAFY 계정에 초과 요금이 붙는다. 어느 모드인지는 SSAFY에 확인이 필요하다 | 동시 면접 수를 정할 때 이 기준치가 상한이 된다. 크레딧 잔량은 SSAFY 계정 콘솔에서만 보이므로, 서버에서는 CPU `steal` 증가로 간접 확인한다 |
 
 ### 3.2 컨테이너
 
@@ -160,15 +166,14 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 
 | 컨테이너 | 역할 | 외부 노출 | 메모리 상한 **[제안]** |
 |---|---|---|---|
-| `a301-prod-cloudflared` | Cloudflare Tunnel(`hangguet.co.kr`, `rtc.hangguet.co.kr`, `grafana.hangguet.co.kr`). DNS를 서버 IP로 바꾸는 동안만 둔다(5.1) | 밖으로 나가는 연결만 | 64m |
 | `a301-prod-nginx` | 바깥 웹 입구. 443을 도메인 이름(SNI)으로 나눠 웹 3개는 직접 HTTPS로 받고 그 밖(`turn.`)은 LiveKit TURN/TLS로 넘긴다. 80은 https로 보낸다. `/` → FE, `/be/` → BE, `/admin/` → 관리 페이지(개발 서버와 같은 경로). 관리 페이지가 `/be/api/v1`을 부르므로 `/be/`는 연다. Swagger는 **공개하지 않는다** **[결정]**: BE에서 끄고(`SPRINGDOC_*_ENABLED=false`) Nginx에서도 `/be/docs` · `/be/swagger-ui` · `/be/v3/api-docs`를 404로 막는다. 왜: 운영 API 구조를 바깥에 드러낼 이유가 없고, 확인은 개발 서버 Swagger로 한다 | TCP 443, TCP 80 | 256m(HTTPS를 직접 풀어 64m에서 올림, 5.2 「보안 설정」) |
 | `a301-prod-admin` | 관리 페이지 정적 파일 | 없음 | 64m |
 | `a301-prod-ai` | AI 상태 확인(`/health`)만 하는 HTTP. 개발 서버와 같다 | 없음 | 256m |
 | `a301-prod-fe` | Next standalone. `livekit-client`로 면접방 접속. `API_BASE_URL=http://a301-prod-be:8080/api/v1` | 없음 | 512m |
 | `a301-prod-be` | CRUD + LiveKit 입장 토큰 발급 + 녹화 시작 · 종료 요청 + 큐 작업 등록 + AI 결과 큐 처리(저장). DB를 다루는 유일한 서비스. `-Xmx512m` · `-XX:+ExitOnOutOfMemoryError`. 상한은 힙을 다 쓴 최악값(약 1.06GB, 로컬 실측)에 여유를 둔 값이다 | 없음 | 1280m |
 | `a301-prod-livekit` | 미디어 서버 + TURN(4장) | UDP 7882, TCP 7881, UDP 3478. TURN/TLS(TCP 443)는 Nginx를 거친다 | 512m |
-| `a301-prod-egress` | 서버 녹화(4.3). 트랙 녹화라 인코딩을 하지 않는다 | 없음 | 1g **[제안]** 실측 |
-| `a301-prod-ai-agent` | 면접방 참가자. STT → Jev, 질문 TTS, 리액션 데이터 메시지, 질문 시작 · 답변을 Redis 결과 큐로 전달. 질문 5개 · 채점 기준은 배정 메타데이터로 받는다. 면접 1건마다 처리 프로세스가 하나 생겨 면접이 끝날 때(5.8에서 BE가 방을 지울 때)까지 떠 있다 | 없음 | 4g **[제안]**: 면접 1건 약 150~200MB(추정)로 동시 약 20건. 서버에서 다른 상한을 빼고 남는 만큼이다. 실측 후 조정 |
+| `a301-prod-egress` | 서버 녹화(4.3). **11/07부터 Egress ASG로 옮겨 이 서버에서는 꺼져 있다**(프로필 `egress-on-main`, `EGRESS_ASG_ENABLED=true`). 되돌릴 때만 다시 뜬다 | 없음 | 1g |
+| `a301-prod-ai-agent` | 면접방 참가자(STT → Jev, 질문 TTS, 리액션, 질문 시작 · 답변을 Redis 결과 큐로). **11/07부터 에이전트 ASG로 옮겨 이 서버에서는 꺼져 있다**(프로필 `agent-on-main`, `AGENT_ASG_ENABLED=true`). 되돌릴 때만 다시 뜬다 | 없음 | 4g |
 | `a301-prod-ai-analysis` | 기본 작업 큐(`ai:jobs`)의 답변 채점 · 결과 생성(SCORE_ANSWER · EVALUATE). 입력은 작업 메시지로 받고, 진행 상태 · 결과는 Redis 결과 큐로 전달. 에이전트와 같은 이미지를 `python -m app.worker`로 띄운다(개발 `a301-dev-ai-analysis`도 같은 모양, 10/26 추가). 큐를 나누기 전에 `ai:jobs`에 들어간 PLAN · 녹화 합치기도 처리하도록 GMS · S3 값을 모두 받는다. HTTP가 없어 헬스체크는 컨테이너 안에서 Redis 연결로 한다. **같은 큐의 작업자를 늘리지 않는다**: 처리 중 리스트를 작업자끼리 공유해, 늘리면 재시작 때 다른 작업자의 작업까지 되돌려 중복 처리된다 | 없음 | 256m **[제안]** 실측 |
 | `a301-prod-ai-plan` | 질문 생성 큐(`ai:jobs:plan`) 전용 작업자(`AI_WORKER_QUEUE=plan`). 사용자가 기다리는 PLAN이 녹화 합치기 · 결과 생성에 밀려 3분 마감을 넘기지 않게 나눈다(AI 명세 1.3) | 없음 | 256m **[제안]** 실측 |
 | `a301-prod-ai-recording` | 녹화 합치기 큐(`ai:jobs:recording`) 전용 작업자(`AI_WORKER_QUEUE=recording`). ffmpeg가 실시간 면접과 CPU를 나눠 쓰도록 `cpus: 1`로 제한한다. 로컬 PC에서 15분 녹화 합치기에 CPU 약 9초, 메모리 약 90MB를 썼다 | 없음 | 256m · 1코어 **[제안]** 운영 실측 |
@@ -177,11 +182,19 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | `a301-prod-prometheus` · `grafana` · `cadvisor` · `node-exporter` · `blackbox` · `redis-exporter` · `postgres-exporter` | 모니터링(3.3). 앱 지표 · 상태 확인은 개발 서버와 같은 job 이름을 쓴다 | 없음(Grafana만 Nginx로) | 합계 약 1.9g(cAdvisor 384m · Grafana 768m) |
 | `a301-prod-loki` · `alloy` | 로그 수집(3.3). `a301-prod-*` 로그를 7일 보관 | 없음 | 512m · 128m |
 
-모든 컨테이너 상한의 합계는 약 12.4GB(에이전트 4g 포함, 11/06 Nginx 64m → 256m)다. 나머지 약 2.6GB를 OS · Docker · 러너가 쓴다. 이 서버 한 대로 늘릴 수 있는 동시 면접 수는 메모리로 약 20~30건이 끝이고, CPU(하루 평균 40%) · 녹화(Egress) · AI 작업자(작업을 하나씩 처리)가 그보다 먼저 막을 수 있다. 그 이상은 에이전트 · Egress · 작업자를 다른 서버로 나눠야 한다(1.1). 이미지 빌드는 이 서버에서 하지 않는다(8장).
+에이전트 · Egress를 뺀 지금 이 서버의 컨테이너 상한 합계는 약 7.4GB다(두 컨테이너를 되돌려 켜면 약 12.4GB). 이미지 빌드는 이 서버에서 하지 않는다(8장).
 
-> **[결정] 에이전트(`a301-prod-ai-agent`)와 Egress(`a301-prod-egress`)를 우리 계정의 ASG 두 개로 따로 옮긴다**(에이전트 11/03, Egress 11/05). 설계 · 순서는 [에이전트 · Egress 오토스케일링 계획](../agent_autoscale_plan/README.md)(1장 · 10.1)이다. 옮긴 뒤 두 컨테이너는 이 서버에서 프로필(`agent-on-main` · `egress-on-main`)로 꺼 두고 되돌릴 때만 켠다. 이 표와 2장 구조는 운영에 반영한 뒤에 고친다(계획 10.1의 13). **다음 릴리즈에는 넣지 않는다**(11/05). 반영 뒤 master 배포를 ASG에 반영하는 방법은 계획 7.1이다
+**ASG로 옮긴 두 서비스 [결정](11/07 운영 반영)**
 
-- 왜 미리 적나: 위 표의 에이전트 4g · Egress 1g와 "동시 약 20~30건"은 두 컨테이너가 이 서버에 있다는 전제다. 지금 이 값을 바꾸려는 사람이 곧 옮겨 간다는 것을 알고 판단하게 한다
+| ASG | 인스턴스 | 대수 · 확장 | 컨테이너 | 대당 면접 |
+|---|---|---|---|---|
+| `a301-prod-agent` | `t3.small`(크레딧 unlimited) | 최소 1 · 최대 3, ASG 평균 CPU 40% | `a301-ai-agent`(AI 이미지, `--memory 1536m`) | 40%에 약 7건 [실측 기반 추정], 약 13건부터 LiveKit이 거절 |
+| `a301-prod-egress-node` | `t3.medium`(크레딧 unlimited) | 최소 1 · 최대 2, ASG 평균 CPU 40% | `a301-egress`(`livekit/egress:v1.15.0`, `--memory 3g`, `memory_source: cgroup`) | 10건 동시에 CPU 57% [실측], 40%에 약 7건 |
+
+- 인스턴스는 user data(키트 [`deploy/asg/`](../../deploy/asg/README.md))로 Docker · Tailscale · 역할 컨테이너 · Alloy · 감시 스크립트를 띄운다. 주소 · 비밀값은 SSM `/a301/prod/agent/*` · `/a301/prod/egress/*`에서 읽는다
+- 줄일 때는 진행 중인 면접 · 녹화를 지킨다: 감시 스크립트가 진행 중이면 축소 보호를 켜고, 종료될 때는 수명 주기 훅(3900초) 동안 SIGTERM으로 마치고 내려간다
+- 이 서버는 웹 · BE · LiveKit · Redis · DB · AI 분석 작업자 · 모니터링만 돈다. 다음 한계는 채점 작업자(큐마다 1개, 작업을 하나씩 처리)와 LiveKit이다([오토스케일링 계획](../agent_autoscale_plan/README.md) 2.3 · 11장). 메인 서버 지속 가능 동시 면접은 약 20건 [추정]이고 아직 재지 않았다
+- 되돌리기: GitLab 변수 `EGRESS_ASG_ENABLED` · `AGENT_ASG_ENABLED`를 지우고 다시 배포하면 두 컨테이너가 이 서버에서 다시 뜬다(7장 · [키트 README](../../deploy/asg/README.md))
 
 - 왜 외부 노출을 Nginx · LiveKit만 하나: 바깥에서 직접 닿는 곳이 적을수록 공격받을 지점이 줄어든다(1.1). 웹은 Nginx로만 들어온다
 - 왜 AI 메모리는 [미정]인가: 에이전트는 면접마다 프로세스가 늘고, 분석 작업자는 라이브러리가 정해지지 않았다. 추측으로 잡으면 강제 종료가 나거나 메모리를 낭비하므로 실측해서 정한다
@@ -195,6 +208,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | cAdvisor | 컨테이너별 CPU · 메모리(어느 서비스가 무거운지) |
 | LiveKit · Egress 내장 지표 | 면접방 · 참가자 수, 패킷 손실, 녹화 상태. `livekit.yaml`의 `prometheus_port`로 내보낸다 |
 | redis_exporter · postgres_exporter | Redis 메모리(상한 대비) · 연결 · 오류, PostgreSQL 연결 · 트랜잭션 · 크기 · 잠금(10/27 추가) |
+| ASG 인스턴스의 Alloy(11/07) | 에이전트 · Egress 지표와 인스턴스 CPU · 메모리 · 디스크(`job=a301-asg-node`)를 메인 Prometheus에 원격 쓰기로, 컨테이너 로그를 Loki로 보낸다(Tailscale IP의 9090 · 3100). 대를 나누는 라벨은 `instance_id`. 대시보드 "AI 면접 에이전트" 줄에 인스턴스 수 · 인스턴스별 면접 · CPU · 메모리, 로그 대시보드에 인스턴스 선택 칸 |
 | Grafana | 대시보드. `grafana.hangguet.co.kr`을 Nginx로 열고 **Grafana 자체 로그인**(아이디 · 비밀번호)으로 막는다 **[결정]** |
 
 - 의도: 서버 한 대에 모든 서비스가 있으므로, 느려졌을 때 "어느 컨테이너 때문인지"를 바로 알아야 한다. 그래야 그 서비스만 떼어 낼지(MSA) 판단할 수 있다(1.1)
@@ -213,7 +227,9 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 - 대시보드 구성(10/27): **A301 운영 서버**는 전체 현황 → 서버 → BE · AI → LiveKit · 녹화 → Redis → PostgreSQL → FE → 컨테이너 순서의 줄로 나누고(컨테이너별 상세는 원인을 좁힐 때만 보므로 맨 아래), **A301 운영 서버 로그**는 흐름별 오류 · 전체 로그로 나눈다. 자세한 패널은 [`deploy/prod/README.md`](../../deploy/prod/README.md) 「대시보드」
   - 왜 Redis · PostgreSQL exporter를 넣었나: Redis는 `noeviction`이라 메모리가 차면 쓰기를 거부해 로그인 · 면접이 막히는데, cAdvisor는 컨테이너 메모리만 보여 Redis 상한(192MB) 대비 사용량을 알 수 없다. DB도 HikariCP 풀만으로는 DB 쪽 연결 · 잠금 · 긴 트랜잭션을 볼 수 없다. 둘 다 64MB 상한이다
   - 운영 대시보드에서 FE 브라우저 지표 패널은 뺐다. 운영은 FE 지표를 켜지 않아 늘 비어 있기 때문이다
-- 알림(디스크 · 메모리 임계치)은 **[미정]**
+- 알림: Grafana 알림 → Mattermost(폴더 "A301 알림", 1분마다 평가). 규칙은 저장소가 아니라 운영 Grafana에서 관리한다
+  - FE · BE · AI 다운, 지표 수집 실패, 컨테이너 메모리 초과 종료(OOM), 디스크 부족, Redis 메모리, 서버 메모리, AI 결과 처리 실패
+  - **에이전트 없음 · Egress 없음**(11/07): 최근 90초 안에 지표를 보낸 정상 인스턴스가 3분 넘게 0대. 인스턴스가 통째로 사라지거나 Tailscale이 끊기면 값이 0이 아니라 끊겨 "지표 수집 실패"로는 잡히지 않아 따로 둔다
 
 ## 4. 미디어 서버 (LiveKit)
 
@@ -222,7 +238,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | 환경 | LiveKit | 브라우저가 붙는 주소 | 서버(BE · AI)가 붙는 주소 |
 |---|---|---|---|
 | 개발 (develop) | **LiveKit Cloud** | `wss://<프로젝트>.livekit.cloud` | 같은 주소(인터넷으로) |
-| 운영 (master) | **셀프 호스팅**(Lightsail, 4.1~4.3) | `wss://rtc.hangguet.co.kr` | `ws://a301-prod-livekit:7880`(내부) |
+| 운영 (master) | **셀프 호스팅**(SSAFY EC2, 4.1~4.3) | `wss://rtc.hangguet.co.kr` | `ws://a301-prod-livekit:7880`(내부) |
 
 **왜 개발은 LiveKit Cloud인가**
 
@@ -242,7 +258,7 @@ AI와 BE는 서로 HTTP로 부르지 않고 Redis 큐(`ai:jobs` 작업, `ai:resu
 | 웹훅을 쓴다면 받는 주소를 환경 변수로 둔다 | Cloud는 인터넷에 공개된 주소로만 웹훅을 보낼 수 있어 개발에서는 BE의 웹훅 주소를 바깥에 열어야 한다. 운영은 같은 서버라 내부 주소로 받는다 |
 | 개발에서는 **실제 사용자 음성 · 영상을 쓰지 않는다**(테스트 데이터만) | 개발 미디어는 외부 서비스(LiveKit Cloud)를 거친다. CONTRIBUTING 7장의 실제 사용자 데이터 취급 원칙과 같은 취지 |
 
-**개발에서 미리 확인할 수 없는 것**: 운영의 포트 · TURN/TLS 443 · 인증서(4.2), Egress 자원 사용량(4.3)은 Cloud가 대신 처리하므로 개발에서는 드러나지 않는다. Lightsail을 받으면 운영 서버에서 따로 시험한다(11장). Cloud 무료 구간 한도도 가끔 확인한다.
+**개발에서 미리 확인할 수 없는 것**: 운영의 포트 · TURN/TLS 443 · 인증서(4.2), Egress 자원 사용량(4.3)은 Cloud가 대신 처리하므로 개발에서는 드러나지 않는다. SSAFY EC2를 받으면 운영 서버에서 따로 시험한다(11장). Cloud 무료 구간 한도도 가끔 확인한다.
 
 **확인 결과**: SSAFY 와이파이에서 LiveKit Connection Test 성공(Cloud 서버 v1.13.10, 리전 Japan, TURN 연결, 음성 · 영상 송수신). 접속 문제가 생기면 이 결과와 비교한다.
 
@@ -262,7 +278,7 @@ port: 7880               # 시그널링(WebSocket). Nginx(rtc.)로만 받는다
 rtc:
   tcp_port: 7881         # UDP가 막힌 네트워크용 예비 경로
   udp_port: 7882         # 단일 포트 모드: 모든 미디어를 포트 하나로 받는다
-  use_external_ip: true  # Lightsail 공인 IP를 알아내 클라이언트에 알려 준다
+  use_external_ip: true  # SSAFY EC2 공인 IP를 알아내 클라이언트에 알려 준다
 turn:
   enabled: true
   domain: turn.hangguet.co.kr
@@ -279,8 +295,9 @@ room:
 ```
 
 - Docker는 브리지 네트워크 + `7881:7881/tcp`, `7882:7882/udp`, `3478:3478/udp` 포트 연결로 띄운다. 컨테이너 443(TURN/TLS)은 서버 443을 받는 Nginx가 넘겨 준다(4.2). 포트 범위 모드(UDP 50000–60000)로 바꾸면 `network_mode: host`가 필요하다
-- AI 에이전트는 내부 주소 `ws://a301-prod-livekit:7880`으로 LiveKit에 등록한다
-- `use_external_ip`가 공인 IP를 못 찾으면 `rtc.node_ip`에 Lightsail 공인 IP를 직접 적는다
+- AI 에이전트 · Egress는 ASG 인스턴스에서 Tailscale IP의 `ws://<메인 서버 Tailscale IP>:7880`으로 붙는다(11/07). 메인 서버로 되돌리면 내부 주소 `ws://a301-prod-livekit:7880`을 쓴다
+- ASG로 옮긴 뒤 LiveKit 컨테이너만 TCP 재전송 상한을 낮춘다(`net.ipv4.tcp_retries2: 8`, `deploy/prod/compose.asg.yml`). 왜: 에이전트 인스턴스가 연결을 닫지 못하고 사라지면 LiveKit이 그 작업자에게 약 14분 동안 면접을 배정해(유령 작업자) 면접관 없는 면접이 생긴다. 상한을 낮추면 약 2분으로 줄어든다(테스트 서버 실측)
+- `use_external_ip`가 공인 IP를 못 찾으면 `rtc.node_ip`에 SSAFY EC2 공인 IP를 직접 적는다
 - 왜 단일 UDP 포트 모드: 포트 범위(1만 개)를 열 필요 없이 포트 하나로 된다. 그래서 Docker 브리지 네트워크 그대로 다른 컨테이너와 같은 방식으로 띄울 수 있다. 1:1 면접 규모에서는 성능 차이가 없다
 
 ### 4.2 TURN **[결정]**(구성은 **[제안]**)
@@ -288,7 +305,7 @@ room:
 UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이 등)에서도 면접방에 들어오게 한다. 시연 장소인 SSAFY 강의실 네트워크도 여기에 해당할 수 있다.
 
 - LiveKit에 내장된 TURN을 쓴다. UDP 3478(TURN/UDP)과 TCP 443(TURN/TLS)을 연다. 왜: 별도 TURN 서버(coturn 등)를 따로 운영하지 않아도 된다
-- TURN/TLS는 Tunnel이나 Cloudflare 프록시로 보낼 수 없다(HTTP가 아니다). 그래서 `turn.hangguet.co.kr`은 Cloudflare DNS에서 **프록시 끔(회색 구름)** 으로 Lightsail IP를 바로 가리킨다
+- TURN/TLS는 Tunnel이나 Cloudflare 프록시로 보낼 수 없다(HTTP가 아니다). 그래서 `turn.hangguet.co.kr`은 Cloudflare DNS에서 **프록시 끔(회색 구름)** 으로 SSAFY EC2 IP를 바로 가리킨다
 - 인증서는 Let's Encrypt로 받는다. 서버에서 `certbot` + Cloudflare DNS 플러그인(DNS-01)을 쓰면 80번 포트를 열 필요가 없다. 갱신은 certbot이 설치한 systemd 타이머(`certbot.timer`, 하루 두 번)가 하고, 갱신 뒤 LiveKit을 다시 띄운다(`renewal-hooks/deploy/restart-livekit.sh`)
   - 웹 인증서(`hangguet.co.kr` · `rtc.` · `grafana.`)도 같은 방법으로 받았다(11/06). 갱신 뒤에는 `reload-nginx.sh`가 Nginx를 reload한다
   - 두 hook은 `$RENEWED_LINEAGE`로 자기 인증서일 때만 동작한다. 왜: `renewal-hooks/deploy`의 hook은 어느 인증서가 갱신되든 모두 실행되어, 그대로 두면 웹 인증서 갱신 때도 LiveKit이 재시작돼 진행 중인 면접이 끊긴다
@@ -309,6 +326,7 @@ UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이
 | 다시보기 | 6.4가 합친 mp4의 Presigned URL을 준다. 브라우저가 S3에서 바로 재생한다 | 큰 영상이 우리 서버와 Cloudflare를 거치지 않는다 |
 | 면접관 화면 | 면접관 아바타는 브라우저가 그리므로 녹화에는 **면접관 음성만** 들어간다 | 서버에는 면접관 영상이 없다. 화면까지 넣으려면 4.4 |
 | 연결 | Egress는 Redis로 LiveKit과 주고받는다(`livekit.yaml`의 `redis`) | LiveKit Egress가 동작하는 방식이다 |
+| 위치(11/07) | Egress ASG `a301-prod-egress-node`(2장 · 3.2). Tailscale로 메인 서버 Redis 6379(비밀번호) · LiveKit 7880에 붙고, 녹화할 미디어는 공인 IP UDP 7882로 받는다. S3 키는 지금처럼 BE가 요청에 담아 보낸다 | 녹화 CPU를 메인 서버에서 떼고 면접 수에 따라 늘린다. 줄일 때는 SIGTERM으로 진행 중 녹화를 마치고 내려간다(11/07 테스트에서 확인). Egress가 0대면 면접은 진행되지만 녹화가 빠지므로 "Egress 없음" 알림을 둔다(3.3) |
 
 ### 4.4 나중에
 
@@ -323,7 +341,7 @@ UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이
 
 | 주소 | 연결 |
 |---|---|
-모두 **프록시 끔(회색 구름)** A 레코드 → Lightsail 공인 IP `13.209.81.168`이다. 서버 443은 `a301-prod-nginx`가 받아 도메인 이름(SNI)으로 나눈다.
+모두 **프록시 끔(회색 구름)** A 레코드 → SSAFY EC2 공인 IP `13.209.81.168`이다. 서버 443은 `a301-prod-nginx`가 받아 도메인 이름(SNI)으로 나눈다.
 
 | 주소 | Nginx가 넘기는 곳 |
 |---|---|
@@ -334,7 +352,7 @@ UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이
 
 - 가비아에서 구매, 네임서버는 Cloudflare로 위임 완료. Cloudflare는 **DNS만** 쓴다
 - 인증서는 Let's Encrypt(4.2). http(80)는 Nginx가 https로 보낸다(예전 Cloudflare "Always Use HTTPS")
-- 미디어(UDP · TCP 미디어 포트)는 Lightsail 공인 IP로 바로 들어온다
+- 미디어(UDP · TCP 미디어 포트)는 SSAFY EC2 공인 IP로 바로 들어온다
 
 **왜 Cloudflare Tunnel에서 직접 접속으로 바꿨나 [결정](11/06)**
 
@@ -350,7 +368,7 @@ UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이
 
 - 443은 TURN/TLS와 같이 쓴다. TURN을 다른 포트로 옮기면 SSAFY 와이파이(바깥 TCP 80 · 443 · 8080만 허용)에서 면접방에 못 들어온다(4.2)
 - 개발 서버(미니PC)와 목 서버는 이중 NAT 뒤라 들어오는 포트를 열 수 없어 Tunnel을 그대로 쓴다(4.0)
-- 전환 순서: 웹 인증서 발급 → Nginx 443 배포(Tunnel 입구인 컨테이너 80은 남김) → 서버로 직접 시험 → Cloudflare DNS를 회색 A 레코드로 교체 · Tunnel 호스트 이름 삭제 → 하루 지켜본 뒤 cloudflared · 컨테이너 80 입구 제거. 마지막 단계 전까지는 Tunnel 호스트 이름을 다시 추가하면 되돌릴 수 있다
+- 전환 순서: 웹 인증서 발급 → Nginx 443 배포(Tunnel 입구인 컨테이너 80은 남김) → 서버로 직접 시험 → Cloudflare DNS를 회색 A 레코드로 교체 · Tunnel 호스트 이름 삭제 → 하루 지켜본 뒤 cloudflared · 컨테이너 80 입구 제거. 마지막 단계 전까지는 Tunnel 호스트 이름을 다시 추가하면 되돌릴 수 있다. 마지막 단계(cloudflared · 컨테이너 80 입구 제거)는 S15P31A301-450에서 했다. 컨테이너 80은 Nginx 상태 확인 전용으로 루프백에만 남는다
 
 ### 5.2 열 포트 **[결정]**
 
@@ -362,6 +380,7 @@ UDP 7882와 TCP 7881이 모두 막힌 네트워크(학교 · 회사 와이파이
 | TCP 443 | 웹 HTTPS + TURN/TLS(Nginx가 SNI로 나눔, 5.1) |
 | TCP 80 | http → https 리다이렉트(Nginx) |
 | TCP 22 | SSH(기존) |
+| TCP 7880 · 6379 · 9090 · 3100 | **Tailscale IP에만**(11/07). LiveKit 시그널링 · Redis · Prometheus 원격 쓰기 · Loki. 에이전트 · Egress ASG 인스턴스(`tag:a301-agent` · `tag:a301-egress`)만 Tailscale 접근 규칙으로 들어온다. `AGENT_ASG_ENABLED=true`일 때 `compose.asg.yml`이 연다 |
 
 - 방화벽은 서버의 `ufw`로 **우리가 관리한다** **[결정]**. SSAFY 안내에 따르면 ufw는 켜져 있고 22번만 열려 있다. 클라우드 쪽 방화벽은 SSAFY가 따로 막지 않는 것으로 보이나, 열고 나서 **바깥 네트워크에서 실제로 들어오는지** 확인한다
 - 여는 순서(SSAFY 안내 6번): SSH 터미널을 2~3개 열어 둔 채로 진행한다. 왜: 규칙을 잘못 넣어 SSH가 끊겨도 열린 터미널로 되돌릴 수 있다
@@ -379,11 +398,11 @@ sudo ufw status numbered
   - DB · Redis · BE 등은 `ports:`를 **쓰지 않거나** 헬스 체크용이면 `127.0.0.1:포트`로만 연다(개발 서버 compose와 같은 방식)
   - 바깥에 열리는 `ports:`는 Nginx의 80/tcp · 443/tcp, LiveKit의 7881/tcp · 7882/udp · 3478/udp뿐이다. ufw 규칙은 이 포트들을 기록으로 남기는 의미이고, LiveKit을 `network_mode: host`로 바꾸면 ufw 규칙이 실제로 적용된다
   - 배포 뒤 `sudo ss -tulpn`으로 바깥 주소(`0.0.0.0` · `[::]`)에 열린 포트가 22 · 80 · 443 · 3478 · 7881 · 7882뿐인지 확인한다
-- 그 밖의 포트(7880 · 5432 · 6379 · 3000 · 9090 등)는 열지 않는다. 웹 · 시그널링 · Grafana는 Nginx(80 · 443)로만 받는다
+- 그 밖의 포트(7880 · 5432 · 6379 · 3000 · 9090 등)는 바깥 주소에 열지 않는다. 웹 · 시그널링 · Grafana는 Nginx(80 · 443)로만 받는다. 7880 · 6379 · 9090 · 3100은 Tailscale IP(`100.x`)에만 묶이므로, `ss -tulpn`에서 이 넷이 `0.0.0.0`이 아니라 `100.x`에 열렸는지 같이 본다. 재부팅 때 Docker가 Tailscale IP에 묶으려면 `net.ipv4.ip_nonlocal_bind=1`이 필요하다(`deploy/asg/main-tailscale.sh`가 켠다)
 - **SSAFY 강의실 네트워크에서 접속 테스트**를 한다. UDP 7882 → TCP 7881 → TURN(UDP 3478 → TLS 443) 순서로 넘어가는지 확인한다. LiveKit 연결 테스트 페이지(`livekit-cli` 또는 공식 Connection Test)로 어떤 경로로 붙었는지 볼 수 있다
 - **확인 결과(실측)**
   - SSAFY 와이파이는 **바깥으로 나가는 TCP를 80 · 443 · 8080만 허용**한다(3478 · 5349 · 7880 · 7881 · 8443은 막힘). 그래서 강의실에서는 TCP 7881이 안 되고 **TURN/TLS 443이 사실상 유일한 길**이다
-  - Lightsail 쪽: SSAFY 와이파이에서 443 접속 성공, 핫스팟에서 443 · 7881 접속 성공 → **Lightsail 방화벽(SSAFY 관리)도 이 포트들을 열어 두었다**. UDP는 LiveKit Connection Test로 확인했다(4.2)
+  - SSAFY EC2 쪽: SSAFY 와이파이에서 443 접속 성공, 핫스팟에서 443 · 7881 접속 성공 → **SSAFY EC2 방화벽(보안 그룹, SSAFY 관리)도 이 포트들을 열어 두었다**. UDP는 LiveKit Connection Test로 확인했다(4.2)
 
 **보안 설정 [결정](11/06 점검 후)**
 
@@ -399,12 +418,13 @@ Cloudflare 프록시를 빼면서(5.1) 바깥 요청을 서버가 직접 받게 
 | Nginx 연결 한도 · 메모리 | `worker_connections 4096` · `worker_rlimit_nofile 16384`(기본 1024), 컨테이너 `ulimits nofile 65536`, 메모리 상한 64m → 256m | `deploy/prod/nginx.conf` · `compose.yml` | 바깥 연결 하나가 Nginx 안에서 연결 4개를 쓴다(바깥 → 443 stream → 8443 HTTPS → FE · BE, TURN/TLS도 면접 내내). 기본값이면 바깥 연결 약 1000개가 서버 전체의 한계였다. HTTPS를 Nginx가 직접 풀어 연결마다 메모리를 더 쓰므로 상한도 올렸다(로컬 시험에서 부하 중 약 56MB) |
 | 요청 본문 | 앱 1MB(넘으면 413) | `deploy/prod/nginx.conf` | 파일은 브라우저가 S3로 바로 올려 큰 본문이 올 일이 없다. Nginx 기본값 · Next 서버 액션 기본 상한과 같은 값을 명시했다 |
 | 스캐너 경로 | `/.env` · `/.git` 등 점으로 시작하는 경로(`/.well-known` 제외), WordPress · phpMyAdmin · CGI 경로, `.php` · `.sql` · `.yml` 등 쓰지 않는 확장자 → 응답 없이 끊음(444), 접속 기록도 남기지 않음 | `deploy/prod/nginx.conf` | 자동 스캐너 요청이 매일 들어온다. 앱까지 보내지 않아 부하와 로그 잡음을 줄인다 |
-| 대량 트래픽 공격(DDoS) | 서버에서는 막지 못한다. Lightsail에 기본 적용되는 AWS Shield Standard(네트워크 계층)만 있다 | — | 회선을 채우는 공격은 서버에 닿기 전에 막아야 한다. 큰 공격이 오면 Cloudflare 프록시(주황 구름)를 다시 켜는 것이 가장 빠르다. 이때는 사용자 IP가 Cloudflare IP로 보여 요청 수 제한이 Cloudflare IP 단위로 걸리므로 실제 사용자 IP 설정이 같이 필요하다 |
+| 내부 HTTPS 포트 · 모르는 Host | HTTPS 서버(8443)는 컨테이너 루프백에만 연다. 8443의 기본 서버는 응답 없이 끊는다(444). 사용자 IP는 PROXY protocol 값만 쓰고 요청 헤더(`CF-Connecting-IP` 등)는 믿지 않는다 | `deploy/prod/nginx.conf` | 8443을 모든 주소에 열면 같은 Docker 네트워크의 컨테이너가 443 분기를 건너뛰고 붙어 PROXY protocol 헤더로 사용자 IP를 지어낼 수 있었다(IP당 요청 제한 회피, 로컬 시험에서 재현). 443 분기는 SNI만 보므로, SNI는 우리 도메인으로 맺고 Host만 다른 이름을 적은 요청이 앱 서버로 가 그 Host가 FE · BE에 넘어갔다(S15P31A301-450) |
+| 대량 트래픽 공격(DDoS) | 서버에서는 막지 못한다. AWS에 기본 적용되는 AWS Shield Standard(네트워크 계층)만 있다 | — | 회선을 채우는 공격은 서버에 닿기 전에 막아야 한다. 큰 공격이 오면 Cloudflare 프록시(주황 구름)를 다시 켜는 것이 가장 빠르다. 이때는 사용자 IP가 Cloudflare IP로 보여 요청 수 제한이 Cloudflare IP 단위로 걸리므로 실제 사용자 IP 설정이 같이 필요하다 |
 | MPTCP | Nginx · LiveKit 컨테이너에서 끔(`sysctls: net.mptcp.enabled: "0"`) | `deploy/prod/compose.yml` | 커널 TCP 취약점 CVE-2026-98432(원격 코드 실행, MPTCP 리스너에서 시연)의 수정 커널이 아직 정식 업데이트에 없다. LiveKit(Go)이 7881/tcp를 MPTCP로 열고 있었다. 설정이 컨테이너마다 따로라 서버 설정으로는 안 된다 |
 | DB 백업 파일 | 권한 600(`umask 077`) | `deploy/prod/backup.sh` | 회원 정보가 든 덤프가 664로 만들어지고 있었다 |
 | 커널 · libc | 자동 보안 업데이트로 설치된 것을 재부팅으로 적용 | 서버 | 재부팅해야 적용된다. CVE-2026-98432 수정 커널이 나오면 한 번 더 재부팅한다 |
 
-- 남은 것(낮음): 안 쓰는 서비스(`ModemManager` · `open-vm-tools`) 끄기, `net.ipv4.conf.*.send_redirects=0`, telnet · ftp 클라이언트 제거, Lightsail 자동 스냅샷 · 덤프 복구 시험, 장애 알림(3.3)
+- 남은 것(낮음): 안 쓰는 서비스(`ModemManager` · `open-vm-tools`) 끄기, `net.ipv4.conf.*.send_redirects=0`, telnet · ftp 클라이언트 제거, 서버 스냅샷(SSAFY 관리) · 덤프 복구 시험, 장애 알림(3.3)
 - 그대로 두는 것: `ubuntu`의 NOPASSWD sudo와 `gitlab-runner`의 docker 그룹(배포에 필요, 키 인증만 허용), cAdvisor `privileged` · Alloy `docker.sock:ro`(바깥 노출 없음, 모니터링 표준 구성)
 
 ## 6. 저장소 · 권한
@@ -432,7 +452,7 @@ Cloudflare 프록시를 빼면서(5.1) 바깥 요청을 서버가 직접 받게 
 
 ### 6.2 IAM **[결정]**(IP 조건은 **[제안]**)
 
-IAM 역할을 못 쓰므로 IAM 사용자 키를 서버에 둔다. 키마다 권한을 최소로 하고, 버킷 정책에 `aws:SourceIp` = Lightsail 공인 IP 조건을 걸어 키가 새도 다른 곳에서는 못 쓰게 한다.
+IAM 역할을 못 쓰므로 IAM 사용자 키를 서버에 둔다. 키마다 권한을 최소로 하고, 버킷 정책에 `aws:SourceIp` = SSAFY EC2 공인 IP 조건을 걸어 키가 새도 다른 곳에서는 못 쓰게 한다.
 
 - IP 조건은 서버가 직접 보내는 요청(`s3:authType` = `REST-HEADER`)에만 건다 **[제안]**. 왜: Presigned URL 요청(`REST-QUERY-STRING`)은 사용자 브라우저 IP에서 오므로, 모든 요청에 걸면 프로필 업로드와 다시보기 재생이 막힌다. Presigned URL은 유효 시간(업로드 10분 · 다운로드 1시간)으로 제한한다
 
@@ -457,7 +477,7 @@ IAM 역할을 못 쓰므로 IAM 사용자 키를 서버에 둔다. 키마다 권
 
 ```json
 {
-  "Sid": "DenyServerKeysOutsideLightsail",
+  "Sid": "DenyServerKeysOutsideMainServer",
   "Effect": "Deny",
   "Principal": { "AWS": ["arn:aws:iam::<계정 ID>:user/a301-prod-app", "arn:aws:iam::<계정 ID>:user/a301-prod-egress"] },
   "Action": "s3:*",
@@ -469,7 +489,7 @@ IAM 역할을 못 쓰므로 IAM 사용자 키를 서버에 둔다. 키마다 권
 }
 ```
 
-Docker Hub는 액세스 토큰을 권한별로 나눈다 **[제안]**: push용(Read & Write)은 이미지 빌드 작업에만, pull용(Read-only)은 Lightsail 배포 작업에만 쓴다. 왜: 운영 서버에 있는 토큰이 새도 이미지를 바꿔치기할 수 없다.
+Docker Hub는 액세스 토큰을 권한별로 나눈다 **[제안]**: push용(Read & Write)은 이미지 빌드 작업에만, pull용(Read-only)은 SSAFY EC2 배포 작업에만 쓴다. 왜: 운영 서버에 있는 토큰이 새도 이미지를 바꿔치기할 수 없다.
 
 ## 7. 비밀값 · 설정값
 
@@ -491,13 +511,12 @@ GitLab CI/CD Variables. 비밀값은 Protected · Masked, 환경 범위 `prod/*`
 | `ELEVENLABS_API_KEY` | O | AI 에이전트(질문 음성). 없으면 질문 글로만 진행한다. 범위 All(위 예외) |
 | `JEV_API_KEY` | O | AI 에이전트(답변 리액션). 없으면 리액션 없이 진행한다. 범위 All(위 예외) |
 | `LLM_API_KEY` | O | AI(GMS). 이름은 공시 파이프라인([`company-pipeline/pipeline/README.md`](../../company-pipeline/pipeline/README.md))과 같게 한다 |
-| `CLOUDFLARE_TUNNEL_TOKEN` | O | cloudflared |
 | Cloudflare DNS API 토큰 | O | certbot(TURN 인증서, DNS 편집 권한만). 서버에 파일로 둔다(권한 600) |
 | `GRAFANA_ADMIN_PASSWORD` | O | Grafana(개발 · 운영 같은 이름, 범위 All). Grafana 볼륨을 처음 만들 때만 적용된다 |
 | `LIVEKIT_EGRESS_S3_ACCESS_KEY` · `LIVEKIT_EGRESS_S3_SECRET` | O | BE(녹화 요청에 담아 Egress에 넘김). IAM `a301-prod-egress`(6.2) |
 | `AWS_ACCESS_KEY_ID` · `AWS_SECRET_ACCESS_KEY` | O | BE(프로필 사진), AI 분석 작업자(녹화 합치기) · 백업 스크립트. IAM `a301-prod-app`(6.2) |
 | `DOCKERHUB_PUSH_TOKEN` | O | 이미지 빌드 작업(미니PC 러너)만. 이 작업에도 `prod/` 환경 이름을 붙여야 읽힌다(8.1) |
-| `DOCKERHUB_PULL_TOKEN` | O | Lightsail 배포 작업만 |
+| `DOCKERHUB_PULL_TOKEN` | O | SSAFY EC2 배포 작업만 |
 | 계정 `hanggeut` · 저장소 `hanggeut/a301` | X | 빌드 · 배포 작업. 비밀이 아니라 GitLab 변수가 아니라 `.gitlab-ci.yml`에 적는다 |
 | `LLM_CHAT_URL` · `LLM_MODEL` | X | AI 분석 작업자. compose에 적는다(개발 · 운영 같은 값, `gpt-4.1-mini`는 AI에 등록된 모델) |
 | `SONIOX_STT_MODEL` | X | AI 에이전트. 현재 기본값 `stt-rt-v5` |
@@ -526,10 +545,13 @@ GitLab CI/CD Variables. 비밀값은 Protected · Masked, 환경 범위 `prod/*`
 ```
 develop → Release MR → master
 → prod-build (자동, yobi 미니PC 배포 러너 a301-mock-deploy) be · fe · ai · admin 이미지 빌드 → Docker Hub push (태그: <서비스>-<커밋 짧은 SHA>) → 미니PC에서 지움
-→ prod-deploy (▶ 버튼, Lightsail 러너 a301-prod) deploy/prod/deploy.sh: Docker Hub 로그인(pull 토큰) → 파일 복사 → 백업 준비 → pull → up -d → 상태 확인 → 이미지 정리
+→ prod-deploy (▶ 버튼, 메인 서버 러너 a301-prod) deploy/prod/deploy.sh: Docker Hub 로그인(pull 토큰) → 파일 복사 → 백업 준비 → pull → up -d → (ASG 전환 중이면 메인 서버 에이전트 · Egress drain 뒤 지움) → 상태 확인 → 이미지 정리
+            → deploy/asg/ci-agent-refresh.sh: SSM /a301/prod/agent/image-tag를 이번 커밋으로 → 에이전트 ASG 인스턴스 새로 고침
 ```
 
-- 이 흐름은 **메인 서버만** 바꾼다. 에이전트 · Egress를 ASG로 옮긴 뒤에는 ASG 쪽에 SSM 이미지 태그 변경 · 인스턴스 새로 고침이 따로 필요하다([오토스케일링 계획](../agent_autoscale_plan/README.md) 7.1). 다음 릴리즈에는 ASG를 넣지 않으므로(11/05) 지금은 이 흐름 그대로다
+- **에이전트 ASG도 같은 버전으로 맞춘다(11/07)**: `AGENT_ASG_ENABLED=true`면 `prod-deploy`가 메인 서버 배포 뒤 SSM 이미지 태그를 바꾸고 인스턴스 새로 고침을 시작한다(최소 정상 100%, 축소 보호된 대는 면접이 끝날 때까지 기다림). 새 대가 뜬 뒤 옛 대는 진행 중 면접을 마치고 내려간다. 키 `AGENT_REFRESH_AWS_*`(7장)는 이 일만 할 수 있다
+- Egress는 공식 이미지(`livekit/egress:v1.15.0`)를 버전 고정으로 쓰므로 배포마다 바꾸지 않는다. 버전을 바꿀 때만 SSM `egress-image`를 바꾸고 Egress ASG를 손으로 새로 고친다
+- **키트(`deploy/asg/bootstrap.sh` · `watcher.sh` · `alloy.alloy`)는 CI가 반영하지 않는다.** user data에 들어가므로 바꾸면 `bash deploy/asg/build.sh agent|egress prod`로 시작 템플릿 새 버전을 만들고 인스턴스를 새로 고친다([키트 README](../../deploy/asg/README.md)). 만든 user data의 둘째 줄에 커밋 번호가 찍혔는지 확인한다(가끔 `?`로 빠져 다시 만들었다, 11/07)
 
 구현: `.gitlab-ci.yml`의 「운영 서버」, [`deploy/prod/deploy.sh`](../../deploy/prod/deploy.sh). 하는 일 · 롤백은 [`deploy/prod/README.md`](../../deploy/prod/README.md)의 「배포」(10/26 작성, 아직 실행 전).
 
@@ -542,7 +564,7 @@ develop → Release MR → master
 | 운영 이미지는 **yobi 미니PC 배포 러너**(`a301-mock-deploy`)에서 빌드한다 **[결정]**. 개발 서버 배포 잡과 같은 `resource_group`(`dev-deploy`)이고, push한 이미지는 미니PC에서 지운다 | 개발 이미지를 이미 여기서 빌드해 빌드 캐시를 같이 쓰고, Docker Hub push도 시험했다. 데일밴드 러너는 작업이 컨테이너 안에서 돌아 Docker를 쓸 수 없다. 같은 그룹이라 미니PC에서 빌드가 겹치지 않는다 |
 | 운영 서버에서는 빌드하지 않는다 | Gradle · Next 빌드가 서비스 메모리를 잡아먹어 서비스가 죽을 수 있다 |
 | 같은 이미지를 환경만 바꿔 띄우므로 이미지에 환경별 값을 넣지 않는다. FE가 브라우저에 알려 줄 값(LiveKit 주소 등)도 빌드 때 박는 `NEXT_PUBLIC_*` 대신 실행 시점 값(BE 응답이나 서버 환경 변수)으로 넘긴다 **[제안]** | 값을 빌드 때 넣으면 환경마다 이미지를 다시 만들어야 하고, 같은 이미지로 롤백할 수 없다 |
-| Lightsail에 **protected** GitLab 러너(shell executor)를 둔다. master 파이프라인만 실행한다 | 아무 브랜치에서나 운영 서버 명령이 돌면 안 된다. 러너가 GitLab에 먼저 접속하므로 포트를 열 필요가 없다 |
+| SSAFY EC2에 **protected** GitLab 러너(shell executor)를 둔다. master 파이프라인만 실행한다 | 아무 브랜치에서나 운영 서버 명령이 돌면 안 된다. 러너가 GitLab에 먼저 접속하므로 포트를 열 필요가 없다 |
 | 배포 작업은 `resource_group`(`prod-deploy`)으로 한 번에 하나만, 헬스 체크는 루프백 포트로 한다 **[결정]** | 배포가 겹치면 컨테이너 상태가 꼬인다. 헬스 체크 포트는 바깥에 열지 않는다 |
 | master 병합 시 **이미지 빌드는 자동, 운영 배포는 ▶ 버튼** **[결정]**(처음 안은 자동 배포) | 배포하면 에이전트 · LiveKit이 다시 떠 진행 중인 면접이 끊길 수 있어 시점을 사람이 고른다. 이미지를 미리 만들어 두어 버튼을 누르면 빨리 끝나고, 실패하면 배포만 다시 시도하기 쉽다. 안정되면 규칙 한 줄로 자동으로 바꿀 수 있다 |
 | 배포 파일은 `/opt/a301/prod`로 복사해 그 자리에서 compose를 실행한다. 설정 파일 해시를 라벨(`a301.config-hash`)로 붙여, 설정이 바뀐 서비스만 `up -d`가 다시 만든다(개발 모니터링과 같은 방식) | 설정 파일 경로가 체크아웃 위치와 관계없이 같다. 파일 하나를 붙인 컨테이너는 파일이 바뀌어도 compose가 다시 만들지 않는다. LiveKit을 매번 다시 시작하면 면접이 끊긴다. 비교 기준을 컨테이너 라벨로 두어 배포가 중간에 실패해도 다음 배포에서 맞춰지고, 이미지와 설정이 함께 바뀌어도 한 번만 다시 만든다 |
@@ -564,13 +586,14 @@ docker image prune -f
 
 Docker Hub에는 ECR 같은 자동 정리 정책이 없다. 서비스마다 최근 10개 정도만 남기고 오래된 태그는 Docker Hub API나 화면에서 지운다(주기 **[미정]**).
 
-LiveKit · Egress · PostgreSQL · Redis · cloudflared · Prometheus · Grafana · cAdvisor · node-exporter는 공식 이미지를 버전 고정으로 쓴다. 왜: `latest`를 쓰면 다시 배포할 때 모르는 사이 버전이 바뀌어 동작이 달라질 수 있다.
+LiveKit · Egress · PostgreSQL · Redis · Prometheus · Grafana · cAdvisor · node-exporter는 공식 이미지를 버전 고정으로 쓴다. 왜: `latest`를 쓰면 다시 배포할 때 모르는 사이 버전이 바뀌어 동작이 달라질 수 있다.
 
 ### 8.3 롤백 **[제안]**
 
 - GitLab Deployments > Environments > `prod/app`에서 되돌릴 배포를 Re-deploy 한다. 그 커밋의 `prod-deploy`가 그 커밋의 이미지 · `deploy/prod/` 설정 · `deploy.sh`로 다시 돈다. 왜: 이미지 태그가 커밋 SHA라 Docker Hub에 모두 남아 있고, 설정까지 그 시점과 맞게 되돌아간다
   - master에서 Run pipeline에 `IMAGE_TAG`를 넘기는 방법(처음 안)은 쓸 수 없다. `workflow.rules`가 수동 실행 파이프라인을 develop에서만 만든다
   - S15P31A301-391 이전 커밋으로 되돌리면 예전 `deploy.sh`의 터널 확인이 SIGPIPE로 실패할 수 있다(14장). 컨테이너는 바뀌므로 잡 결과 대신 서버 상태 · 바깥 주소로 확인한다([`deploy/prod/README.md`](../../deploy/prod/README.md) 「배포」)
+  - S15P31A301-450(Tunnel 제거) 이전 커밋으로 되돌리면 그 커밋의 compose가 `CLOUDFLARE_TUNNEL_TOKEN`을 필수로 받고 cloudflared를 다시 띄운다. GitLab 변수나 `a301-prod` 터널을 지운 뒤에는 그 커밋으로 되돌릴 수 없다
 - BE는 기동할 때 Flyway 마이그레이션을 적용하므로 DB는 되돌아가지 않는다. 마이그레이션은 이전 버전 코드와도 맞게(추가 먼저, 삭제는 나중에) 만든다. 왜: 그래야 이미지만 되돌려도 이전 코드가 새 DB에서 동작한다
 
 ## 9. 백업
@@ -588,7 +611,10 @@ LiveKit · Egress · PostgreSQL · Redis · cloudflared · Prometheus · Grafana
 
 | 항목 | 금액(대략) |
 |---|---|
-| Lightsail · 트래픽 | 0 (SSAFY 부담) |
+| 메인 서버(SSAFY 계정 EC2) · 트래픽 | 0 (SSAFY 부담) |
+| 에이전트 ASG 최소 1대 상시(`t3.small` + IP · 디스크) | 월 약 $26. 몰릴 때 2 · 3대째는 뜬 시간만큼 |
+| Egress ASG 최소 1대 상시(`t3.medium` + IP · 디스크) **[추정]** | 월 약 $45. 2대째는 뜬 시간만큼 |
+| 세부 모니터링 · CloudWatch 경보(확장 정책) | 대당 월 약 $2 + 경보 몇 개 |
 | S3 · 전송 | 월 몇 달러 |
 | Docker Hub | 0 (무료 플랜, 비공개 저장소 1개) |
 | 예비비 | 대부분 남음. 고도화 때 Spark 다중 노드 측정 등에 쓴다 |
@@ -600,17 +626,17 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 ### 준비
 
 - [x] pem · IP 받기, Docker 설치, 스왑, 시간대
-- [x] Lightsail 플랜의 CPU 기준치 확인(vCPU당 40%, 3.1)
+- [x] SSAFY EC2의 CPU 기준치 확인(vCPU당 40%, 3.1)
 - [x] 포트 열기(UDP 7882 · 3478, TCP 7881 · 443), 바깥 네트워크와 SSAFY 와이파이에서 확인
 - [x] Cloudflare `a301-prod` 터널(`hangguet.co.kr`, `rtc.hangguet.co.kr`, `grafana.hangguet.co.kr`), `turn.hangguet.co.kr` DNS(프록시 끔), Always Use HTTPS
 - [x] TURN 인증서: certbot + Cloudflare DNS 플러그인 발급, 자동 갱신 · LiveKit 재시작 hook
 - [x] 시험용 LiveKit으로 TURN · UDP 접속 확인(SSAFY 와이파이 · 핫스팟)
 - [x] 시험용 컨테이너(`a301-prod-livekit`, `cloudflared-try`) · 네트워크(`a301-try`) · `~/livekit-try` 정리. **정식 이름으로 띄운 시험 컨테이너가 남으면 CI 배포와 충돌한다**
-- [x] Docker Hub 비공개 저장소(`hanggeut/a301`) · push/pull 토큰 · GitLab 변수. 미니PC push, Lightsail pull 성공, pull 토큰으로 push가 막히는 것(`insufficient scopes`)까지 확인
+- [x] Docker Hub 비공개 저장소(`hanggeut/a301`) · push/pull 토큰 · GitLab 변수. 미니PC push, SSAFY EC2 pull 성공, pull 토큰으로 push가 막히는 것(`insufficient scopes`)까지 확인
 - [x] S3 버킷 `hanggeut-a301-prod`: 퍼블릭 차단 · CORS · HTTPS 정책 · 수명 주기(6.1)
 - [x] IAM 사용자 · 키 `a301-prod-egress` · `a301-prod-app`, 개발 앱 키 `a301-dev-app`, GitLab 변수 등록(6.2)
 - [ ] 버킷 정책의 IP 조건: 첫 운영 배포에서 녹화 · 프로필 업로드를 확인한 뒤(6.2)
-- [x] Lightsail에 protected 러너 등록(`a301-prod`, shell)
+- [x] SSAFY EC2에 protected 러너 등록(`a301-prod`, shell)
 - [x] 러너 토큰 재발급: 등록 확인 출력(`gitlab-runner list`)에 토큰이 찍혀 공유돼, 러너를 지우고 새로 등록했다
 - [x] 운영 배포 파일 [`deploy/prod/`](../../deploy/prod/README.md): `compose.yml` · `livekit.yaml` · Egress 설정(compose의 `EGRESS_CONFIG_BODY`) · `nginx.conf` · `prometheus.yml` · Grafana 설정 · `backup.sh`. 서버에서 compose · Nginx · Prometheus 설정 검사와 LiveKit · Egress 시험 기동까지 함
 - [x] 서버 준비(10/26): 공개 이미지 미리 받기, 백업 스크립트 · cron, 시험 이미지 정리
@@ -694,7 +720,7 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 | 녹화 · 백업 보관 기간 | **[미정]** |
 | 구조도 | 새 구조로 다시 그린다. `architecture-draft.webp`는 이전 초안 |
 | LiveKit Cloud 무료 구간 정확한 값(대략은 4.0) · 팀 계정 소유자 | 대시보드 요금 화면에서 확인 (인프라) |
-| Cloudflare 정리(5.1 전환 마지막 단계) | DNS 교체 후 하루 지켜보고 cloudflared · 컨테이너 80 입구 · `CLOUDFLARE_TUNNEL_TOKEN` · `a301-prod` 터널 삭제 (인프라) |
+| Cloudflare 정리(5.1 전환 마지막 단계) | cloudflared · 컨테이너 80 입구는 지웠다(S15P31A301-450). 남은 것: 배포가 안정된 뒤 GitLab 변수 `CLOUDFLARE_TUNNEL_TOKEN` · Cloudflare `a301-prod` 터널 삭제. 지우면 450 이전 커밋으로 롤백할 수 없다(8.3) (인프라) |
 | 개인정보처리방침 국외 이전 표의 Cloudflare 행 | DNS만 쓰면 요청 내용이 Cloudflare를 거치지 않는다. 행을 빼고 개정일을 어떻게 할지 **[미정]** (팀) |
 | 개발 서버 LiveKit을 미니PC 셀프 호스팅으로 바꿀지 | 앞 장비(통신사 공유기) 관리자 계정을 알게 되면 DMZ(→ ipTIME `192.168.45.235`) 설정 후 전환 |
 
@@ -704,12 +730,12 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 
 | 파트 | 바꾼 곳 | 바꾼 내용 | 이유 |
 |---|---|---|---|
-| 인프라 | 전체 | 초안 작성: Lightsail 한 대, LiveKit 셀프 호스팅, Tunnel, Docker Hub, TURN · 녹화 · 모니터링 | 서버 비용 없이 MVP 기능(면접방 · 다시보기)을 한 서버에 올리고, 문제가 생기면 원인을 보고 나누기 위해 |
+| 인프라 | 전체 | 초안 작성: SSAFY EC2 한 대, LiveKit 셀프 호스팅, Tunnel, Docker Hub, TURN · 녹화 · 모니터링 | 서버 비용 없이 MVP 기능(면접방 · 다시보기)을 한 서버에 올리고, 문제가 생기면 원인을 보고 나누기 위해 |
 | BE | 1.1 · 2 · 3.2 · 4.3 · 7 · 12 · 13 | DB 저장은 BE만(AI는 BE 내부 API로 결과 전달), 질문 5개 고정 · 면접 중 LLM 없음, 채팅도 면접방 입장, 녹화는 화상만, 명세 변경 목록 보강 | 쓰는 곳을 BE 한 곳으로 모아 검증과 스키마 관리를 BE가 맡고, 면접 중 지연 · 실패 지점을 줄이기 위해 |
 | 인프라 | 맨 위 · 각 장 | 수정 규칙과 결정별 이유(`왜:`) 추가 | 팀원이 이 문서를 기준으로 자기 파트를 고칠 때, 결정의 이유를 보고 바꿔도 되는지 판단할 수 있게 |
 | BE | 1.1 · 2 · 3.2 · 4.3 · 7 · 12 · 13 | AI → BE 전달을 BE 내부 API에서 Redis 결과 큐로 변경. AI는 DB를 읽지도 않고 입력은 작업 메시지 · 배정 메타데이터로 받음. 진행 상태도 BE만 씀. 내부 API 토큰 삭제 | 분석 작업이 이미 Redis 큐라 결과도 같은 길로 받으면 내부 API 노출 · 인증 문제가 없고, DB를 BE 한 곳에서만 다루게 된다 |
 | 인프라 | 1 · 4.0 · 7 · 13 | 개발은 LiveKit Cloud, 운영은 셀프 호스팅으로 나눔. LiveKit 팀원 규칙(환경 변수, Cloud 전용 기능 금지, SDK 버전, 웹훅, 테스트 데이터) 추가 | 개발 서버(미니PC)가 이중 NAT 뒤에 있어 바깥에서 미디어 포트로 들어올 수 없고, 앞 장비 관리자 계정을 몰라 해결할 수 없어서. 코드는 같게 두고 주소 · 키만 바꾸기 위해 규칙을 정함 |
-| 인프라 | 3.1 · 3.3 · 4.0 · 4.2 · 5.1 · 5.2 · 11 · 13 | Lightsail 기본 셋팅 결과 기록(OS · Docker · 방화벽 · 러너 · Cloudflare · TURN 인증서). Grafana를 Cloudflare Access에서 Grafana 자체 로그인으로 변경. 시험용 LiveKit으로 TURN · UDP 접속 확인 결과와 SSAFY 와이파이 포트 실측, LiveKit Cloud 무료 구간 · 로컬 키 요청 방법 추가. 확인이 끝난 13장 항목 3개를 지우고 해당 장으로 옮김 | 운영 서버를 실제로 셋팅하며 확인한 사실을 남겨, 팀원이 같은 확인을 반복하지 않고 접속 문제가 생겼을 때 비교 기준으로 쓰게 하려고. Grafana는 팀원이 별도 인증 없이 들어갈 수 있게 하려고 |
+| 인프라 | 3.1 · 3.3 · 4.0 · 4.2 · 5.1 · 5.2 · 11 · 13 | SSAFY EC2 기본 셋팅 결과 기록(OS · Docker · 방화벽 · 러너 · Cloudflare · TURN 인증서). Grafana를 Cloudflare Access에서 Grafana 자체 로그인으로 변경. 시험용 LiveKit으로 TURN · UDP 접속 확인 결과와 SSAFY 와이파이 포트 실측, LiveKit Cloud 무료 구간 · 로컬 키 요청 방법 추가. 확인이 끝난 13장 항목 3개를 지우고 해당 장으로 옮김 | 운영 서버를 실제로 셋팅하며 확인한 사실을 남겨, 팀원이 같은 확인을 반복하지 않고 접속 문제가 생겼을 때 비교 기준으로 쓰게 하려고. Grafana는 팀원이 별도 인증 없이 들어갈 수 있게 하려고 |
 | 인프라 | 6.1 · 7 · 8.1 · 8.2 · 11 | Docker Hub 연동 완료(비공개 저장소 `hanggeut/a301`, push · pull 토큰 분리, GitLab 변수 `prod/*`). 로그인은 작업마다 임시 폴더에서 하고 지우는 방식, 빌드 작업에 `prod/build` 환경 이름을 붙이는 방식 추가. 계정 · 저장소 이름은 변수가 아니라 CI 파일에 적기로 함 | 운영 이미지를 받아 올 경로를 미리 확인하고, 토큰이 서버나 develop 파이프라인에 새지 않게 하려고 |
 | 인프라 | 11 | 준비 항목 재확인(10/26): 서버 셋팅 · ufw · DNS · TURN 인증서 · 러너가 그대로임을 확인. GitLab `prod/*` 변수 현황 반영(Docker Hub 토큰 등록됨, 남은 비밀값 · 플래그 정리 항목 추가), Egress S3 키를 `dev/*`로 좁힘. FE 리다이렉트 버그 완료 처리 | 체크리스트가 실제 상태보다 늦어 남은 일을 잘못 판단하지 않게 하려고. dev 녹화 키가 운영으로 넘어가지 않게 하려고 |
 | 인프라 | 6.1 · 6.2 · 11 · 13 | 운영 S3 버킷 `hanggeut-a301-prod` 생성과 설정(퍼블릭 차단 · CORS · HTTPS 정책 · 미완료 멀티파트 정리) 기록. IP 조건을 서버 요청(`REST-HEADER`)에만 거는 안 추가. 13장의 버킷 이름 · 개발용 녹화 저장소 항목을 6.1로 옮김 | 버킷 이름과 설정을 정해 BE · Egress · AI가 같은 값을 쓰게 하려고. IP 조건을 모든 요청에 걸면 브라우저의 Presigned URL 요청이 막히기 때문 |
@@ -740,3 +766,6 @@ AWS Budgets 알림 설정 완료 **[결정]**.
 | 인프라 | 5.2 | 「보안 설정」 추가(S15P31A301-413): 서버 점검 결과에 따라 SSH 잠금(root 로그인 · 접속 계정 · 인증 시도) · fail2ban(서버에서 적용), Nginx 요청 수 제한 · 보안 헤더 · `X-Powered-By` 숨김, Nginx · LiveKit 컨테이너 MPTCP 끄기, 백업 덤프 권한 600 | Cloudflare를 빼서 바깥 요청을 서버가 직접 받게 됐다. 로그인 경로에 요청 수 제한이 Nginx · BE 어디에도 없었고, 커널 TCP 취약점(CVE-2026-98432)의 수정 커널이 아직 없는데 LiveKit이 MPTCP 리스너를 바깥에 열고 있었다. 덤프는 회원 정보가 들어 있는데 664로 만들어지고 있었다 |
 | 인프라 | 5.2 | 「보안 설정」에 Nginx 부하 방어 추가(S15P31A301-413): 443 연결 IP당 1000개 · 동시 처리 요청 IP당 200개(정적 파일 제외), Nginx 연결 한도 4096 · 메모리 상한 256m, 화면 GET 요청 수 제한(초당 100회, 정적 파일 제외), 요청 본문 1MB 명시, 스캐너 경로 444. 대량 트래픽 공격은 서버에서 막지 못한다는 점과 비상시 Cloudflare 프록시를 다시 켤 때 주의점을 적음 | Cloudflare를 빼서 한 IP의 연결 · 요청 폭주를 서버가 직접 받게 됐다. 화면 GET은 FE · BE를 함께 써서 제한이 없으면 새로고침 폭주에 약하다. 자동 스캐너 요청이 매일 들어온다 |
 | 인프라 | 7 | 운영 변수에 `REDIS_PASSWORD` · `AGENT_ASG_ENABLED` · `MAIN_TAILSCALE_IP` · `AGENT_REFRESH_AWS_*` 추가. Redis 비밀번호를 운영 compose에 늘 켬, `deploy.sh`가 `AGENT_ASG_ENABLED=true`일 때 `compose.asg.yml`을 더함(오토스케일링 계획 10.1) | 에이전트 ASG 전환을 서버에서 compose를 손으로 고치지 않고 GitLab 변수 하나로 켜고 끄게 했다 |
+| 인프라 | 2 · 3.2 · 3.3 · 4.1 · 4.3 · 5.2 · 8.1 · 10 | 에이전트 · Egress ASG 운영 반영(11/07)을 문서에 맞춤: 2장 구조 그림 · 흐름(ASG 두 개, Tailscale), 3.2 두 컨테이너를 "ASG로 옮겨 꺼짐"으로 · ASG 표 · 메모리 합계 7.4GB, 3.3 ASG Alloy · 알림 목록(에이전트 없음 · Egress 없음), 4.1 Tailscale 주소 · `tcp_retries2`, 4.3 Egress 위치, 5.2 Tailscale IP에만 여는 포트, 8.1 CI의 에이전트 ASG 새로 고침 · 키트 수동 반영, 10장 ASG 비용 | 오토스케일링 계획 10.1의 13. 문서가 두 컨테이너를 메인 서버에 둔 구조로 적혀 있어 실제 운영과 달랐다 |
+| 인프라 | 3.2 · 5.1 · 7 · 8.2 · 8.3 · 13 | Cloudflare Tunnel 제거(S15P31A301-450): 운영 compose에서 cloudflared, Nginx에서 Tunnel 입구(컨테이너 80)와 `CF-Connecting-IP` 헤더로 사용자 IP를 정하던 부분을 지움. Nginx 상태 확인은 컨테이너 루프백 80 전용 서버로 옮김. cloudflared 서비스는 부하 테스트 덮어쓰기 파일로 옮기고, 테스트 서버 웹 입구는 맞추지 않음(`loadtest/server/README.md` 주의) | DNS가 서버 IP를 직접 가리켜(11/10 확인) Tunnel로 오는 요청이 없다. 남겨 두면 같은 Docker 네트워크에서 TLS 없이 앱에 닿고, 헤더를 지어내 IP당 요청 제한을 피할 수 있는 입구가 된다 |
+| 인프라 | 5.2 | 「보안 설정」에 내부 HTTPS 포트 · 모르는 Host 행 추가(S15P31A301-450): Nginx HTTPS 서버(8443)를 루프백에만 열고, 8443 기본 서버를 444로 끊음 | 8443에 다른 컨테이너가 직접 붙어 PROXY protocol 헤더로 사용자 IP를 지어낼 수 있었고(로컬 시험에서 재현), 모르는 Host가 앱 서버로 가 FE · BE에 그대로 넘어갔다. Tunnel 입구를 지운 것과 같은 이유다 |

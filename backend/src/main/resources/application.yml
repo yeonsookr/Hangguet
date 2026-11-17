@@ -27,6 +27,18 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/a301}
     username: ${DB_USERNAME:a301}
     password: ${DB_PASSWORD:a301-local}
+  # 비밀번호 찾기(1.8) 메일. 계정 · 앱 비밀번호는 환경 변수로만 받는다. 계정이 없으면 메일을 보내지 않고 경고만 남긴다
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
   jpa:
     open-in-view: false
     hibernate:
@@ -42,11 +54,26 @@ management:
     health:
       # 전체 상태(UP/DOWN)에 DB 연결 상태가 포함된다. 세부 정보는 노출하지 않는다.
       show-details: never
+  health:
+    mail:
+      # 메일 서버(Gmail) 연결을 상태 확인에 넣지 않는다. 메일이 안 돼도 서비스는 살아 있고, 배포 상태 확인이 외부 SMTP에 달리지 않게 한다
+      enabled: false
 
 auth:
   jwt-secret: ${JWT_SECRET}
   access-ttl: 9h
   refresh-ttl: 30d
+
+# 비밀번호 찾기(API 명세 1.8 · 1.9)
+password-reset:
+  # 재설정 링크 유효 시간(한 번만 쓸 수 있음)
+  token-ttl: 30m
+  # 같은 이메일로 다시 요청할 수 있는 간격. 그 안의 요청은 메일을 보내지 않는다
+  resend-interval: 30s
+  # 메일 링크가 여는 FE 화면. 뒤에 ?token=을 붙인다
+  link-url: ${PASSWORD_RESET_URL:http://localhost:3000/password-reset}
+  # 보내는 사람(Gmail 계정과 같게). 비어 있으면 메일을 보내지 않는다
+  mail-from: ${MAIL_USERNAME:}
 
 # 소셜 로그인(API 명세 1.6 · 1.7). 키는 환경 변수로만 받는다. 클라이언트 id가 없으면 그 로그인은 503 SOCIAL_LOGIN_UNAVAILABLE
 oauth:
@@ -105,6 +132,9 @@ interview:
     # 이 시간 안에 시작한 면접만 센다. 화면을 닫고 떠난 면접이 IN_PROGRESS로 남아 자리를 계속 차지하지 않게 한다.
     # 가장 긴 화상 면접(그룹 3명 약 60분, docs/그룹면접-설계.md)보다 길게 둔다
     count-window: 90m
+  # 이 시간 안에 시작해 진행 중인 면접이 있으면 탈퇴(2.7)를 막는다. 끝내기 없이 떠나 IN_PROGRESS로 남은 면접이 탈퇴를 계속 막지 않게 한다.
+  # 그룹 안전장치(채팅 100분 + 멈춤 5분, docs/그룹면접-설계.md 6.11)보다 길게 둔다
+  withdraw-block-window: 2h
   # 개인 면접 시작 뒤 면접관이 첫 질문을 시작하는지 확인한다(AI 명세 6.5). 못 하면 면접방을 닫고 START_FAILED로 바꾼다. 모두 임시 값이다
   start-watch:
     # 확인 주기
@@ -143,9 +173,36 @@ group:
   waiting-expiry: 1h
   # 방장이 대기실 조회(10.4)를 이 시간 넘게 멈추면 다른 참가자의 조회 때 방장을 넘긴다
   lobby-host-timeout: 10s
-  # 시작(10.7) 뒤 에이전트가 이 시간 안에 첫 질문을 시작하지 않으면 정체로 본다(docs/그룹면접-설계.md 5.2, 임시 값)
+  # 차례를 정한 뒤 에이전트가 이 시간 안에 질문을 시작하지 않으면 정체로 본다(docs/그룹면접-설계.md 5.2, 임시 값)
   asking-timeout: 20s
-  # 안전장치(docs/그룹면접-설계.md 6.11). 시작한 지 화상 · 채팅 상한이 지났고 마지막 진행 뒤 멈춘 시간이 지난 그룹의 남은 세션을 끝낸다
+  # 질문 음성 길이(speechMs)를 받지 못했을 때 쓰는 값과, 음성이 끝났다는 메시지를 기다리는 여유(6.4)
+  default-speech: 60s
+  speaking-grace: 5s
+  # 답변 시간(6.6). 화상은 마감 뒤 에이전트의 자동 제출을 기다리는 여유를 둔다
+  answer-time:
+    video: 2m
+    chat: 5m
+  video-answer-grace: 5s
+  # 10.8 답변 시간 연장. 남은 시간이 extend-window 이하일 때 한 번 extend-time만큼 늘린다
+  extend-time: 1m
+  extend-window: 30s
+  # 꼬리질문 판단을 기다리는 시간(결정 값). 측정 뒤 2~3초로 줄일지 본다(6.4)
+  followup-decision-timeout: 7s
+  # ASKING 기한이 지나면 면접방 정보를 한 번 더 보내고 이만큼 더 기다린 뒤 AI 정체로 본다(6.11)
+  asking-retry: 10s
+  # 질문을 모두 마치고 이 시간 안에 5.8이 없으면 BE가 끝낸다(6.10)
+  done-grace: 60s
+  # 진행 중 이탈한 뒤 이 시간 안에 다시 들어오지 않으면 그 면접을 끝낸다(6.9). 바꾸면 그 뒤 이탈부터 적용된다
+  absence-limit: 2m
+  # 마감 처리기 주기(6.11)
+  deadline:
+    interval: 1s
+  # 면접방 참가자를 LiveKit에서 조회해 이탈 상태를 맞추는 주기(6.9). 웹훅이 빠져도 이것으로 고친다
+  presence-check:
+    interval: 15s
+  # 시작한 뒤 이만큼은 아직 들어오는 중으로 보고 참가자 조회로 이탈 · 면접관 퇴장을 판단하지 않는다(6.9)
+  join-grace: 30s
+  # 안전장치(docs/그룹면접-설계.md 6.11). 시작한 지 화상 · 채팅 상한이 지났고 마지막 진행 뒤 멈춘 시간이 지난 그룹의 남은 세션을 끝낸다. 마감 처리기로도 진행하지 못한 그룹만 걸린다
   cleanup:
     interval: 1m
     video-limit: 60m

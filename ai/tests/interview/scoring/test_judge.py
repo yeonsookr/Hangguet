@@ -50,7 +50,8 @@ def test_prompt_includes_five_metrics_without_duration_or_gaze() -> None:
     assert "분당 음절 수: 310" in prompt
     assert "말끝 흐림 비율(%): 12.5" in prompt
     assert "억양 폭(반음): 6.2" in prompt
-    assert "41000" not in prompt and "gazeRatio" not in prompt
+    assert "41000" not in prompt
+    assert "gazeRatio" not in prompt
     assert "DELIVERY 판정에만 사용" in prompt
 
 
@@ -61,25 +62,29 @@ def test_prompt_omits_unavailable_judging_metrics(speech: dict[str, object]) -> 
 
 @pytest.mark.parametrize("level", [0, 4, True, 3.0, "3", None])
 def test_invalid_level_is_structure_failure(level: Any) -> None:
+    response = result({**GOOD, "LOGIC": {"level": level, "reason": "근거"}})
     with pytest.raises(StructureBrokenError):
-        parse_judgement(result({**GOOD, "LOGIC": {"level": level, "reason": "근거"}}))
+        parse_judgement(response)
 
 
 @pytest.mark.parametrize("reason", [None, "", " \n", 3])
 def test_invalid_reason_is_structure_failure(reason: Any) -> None:
+    response = result({**GOOD, "LOGIC": {"level": 3, "reason": reason}})
     with pytest.raises(StructureBrokenError):
-        parse_judgement(result({**GOOD, "LOGIC": {"level": 3, "reason": reason}}))
+        parse_judgement(response)
 
 
 @pytest.mark.parametrize("criterion", list(Criterion))
 def test_missing_criterion_is_structure_failure(criterion: Criterion) -> None:
+    response = result({key: value for key, value in GOOD.items() if key != criterion})
     with pytest.raises(StructureBrokenError):
-        parse_judgement(result({key: value for key, value in GOOD.items() if key != criterion}))
+        parse_judgement(response)
 
 
 def test_non_object_criterion_is_structure_failure() -> None:
+    response = result({**GOOD, "LOGIC": 3})
     with pytest.raises(StructureBrokenError):
-        parse_judgement(result({**GOOD, "LOGIC": 3}))
+        parse_judgement(response)
 
 
 @pytest.mark.parametrize(("level", "score"), [(1, 50), (2, 70), (3, 90)])
@@ -118,3 +123,11 @@ def test_prompt_without_stt_gaps_has_no_gap_section() -> None:
     messages = build_judge_messages("질문", "기준", "답변", None)
     assert all("음성 인식" not in m["content"] for m in messages)
     assert all("앞뒤의 말 중단·반복" not in m["content"] for m in messages)
+
+
+# 기준: AI 명세 3장 판정 지침(JOB_FIT·LOGIC 단계별 설명과 가정 상황 질문 해석 방법을 포함하지 않음)
+@pytest.mark.parametrize("text", ["단계 기준", "JOB_FIT 3:", "LOGIC 3:", "가정 상황 질문"])
+def test_system_has_no_level_descriptions(text: str) -> None:
+    system = build_judge_messages("질문", "기준", "답변", None)[0]["content"]
+
+    assert text not in system

@@ -1,5 +1,6 @@
 package com.ssafy.a301.interview.dto;
 
+import com.ssafy.a301.group.domain.GroupStatus;
 import com.ssafy.a301.interview.domain.AnalysisStep;
 import com.ssafy.a301.interview.domain.Criterion;
 import com.ssafy.a301.interview.domain.Grade;
@@ -76,7 +77,38 @@ public final class InterviewDtos {
                             nullable = true)
                     Boolean leveledUp,
             @Schema(description = "면접방 입장 정보. 5.4 응답에만 값이 있고, 그 외에는 null", nullable = true)
-                    RoomResponse room) {}
+                    RoomResponse room,
+            @Schema(description = "그룹 면접이면 그룹 정보(API 명세 10.10). 개인 면접은 null", nullable = true)
+                    SessionGroup group) {
+
+        /** 그룹 상태를 정한 뒤에 그룹 정보를 붙인다(그룹 면접의 5.8은 내 면접을 끝낸 뒤 그룹이 끝났는지 안다) */
+        public SessionResponse withGroup(SessionGroup group) {
+            return new SessionResponse(
+                    id,
+                    applicationId,
+                    companyName,
+                    jobTitle,
+                    persona,
+                    mode,
+                    status,
+                    planStatus,
+                    planProgress,
+                    analysisStep,
+                    currentQuestion,
+                    answeredCount,
+                    elapsedSeconds,
+                    startedAt,
+                    endedAt,
+                    createdAt,
+                    leveledUp,
+                    room,
+                    group);
+        }
+    }
+
+    @Schema(description = "면접이 속한 그룹(API 명세 10.10)")
+    public record SessionGroup(
+            @Schema(description = "그룹 id", example = "7") long groupId, GroupStatus status) {}
 
     @Schema(description = "면접방(LiveKit) 입장 정보(5.4·5.14)")
     public record RoomResponse(
@@ -98,7 +130,9 @@ public final class InterviewDtos {
             @Schema(description = "실제로 제출한 답변 수", example = "5") int answeredCount,
             @Schema(description = "완료된 면접의 한 줄 총평(6.3과 같음, 30자 이내)", nullable = true)
                     String summary,
-            @Schema(description = "완료된 면접의 평가 기준별 등급") List<CriterionGrade> criterionGrades) {}
+            @Schema(description = "완료된 면접의 평가 기준별 등급") List<CriterionGrade> criterionGrades,
+            @Schema(description = "그룹 면접이면 그룹 id. 개인 면접은 null", nullable = true, example = "7")
+                    Long groupId) {}
 
     public record PageMetadata(int size, int number, long totalElements, int totalPages) {}
 
@@ -134,6 +168,13 @@ public final class InterviewDtos {
             @Schema(description = "입력한 답변 글(1~1,000자)")
                     @NotBlank(message = "필수 값입니다.")
                     @Size(max = 1_000, message = "채팅 답변은 1~1,000자입니다.")
+                    String content) {}
+
+    /** 10.9 그룹 채팅 면접의 작성 중인 글. 최종 답변이 아니다 */
+    public record DraftRequest(
+            @Schema(description = "입력 칸의 글 전체(0~1,000자). 지웠으면 빈 글")
+                    @NotNull(message = "필수 값입니다.")
+                    @Size(max = 1_000, message = "0~1,000자입니다.")
                     String content) {}
 
     public record SessionEndRequest(

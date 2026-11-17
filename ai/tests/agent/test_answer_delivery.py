@@ -125,12 +125,16 @@ def test_impressions_are_null_when_not_judged() -> None:
 def test_publish_failure_is_raised_for_resubmit() -> None:
     results = Mock(spec=ResultPublisher)
     results.publish.side_effect = ResultPublishError("결과 메시지 전송 4회 실패")
+    delivering = AnswerDelivery(55, results, 16_000).deliver(finished())
     with pytest.raises(ResultPublishError):
-        asyncio.run(AnswerDelivery(55, results, 16_000).deliver(finished()))
+        asyncio.run(delivering)
 
 
 def test_answer_that_cannot_be_saved_is_not_delivered() -> None:
+    """저장할 수 없는 답변은 음성 지표를 계산하지 않고 바로 버린다."""
     results = Mock(spec=ResultPublisher)
-    saved = asyncio.run(AnswerDelivery(55, results, 16_000).deliver(finished("가" * 10_001)))
+    with patch("app.agent.answer_delivery.voice_metrics") as measure:
+        saved = asyncio.run(AnswerDelivery(55, results, 16_000).deliver(finished("가" * 10_001)))
     assert not saved
+    measure.assert_not_called()
     results.publish.assert_not_called()

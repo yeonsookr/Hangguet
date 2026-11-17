@@ -1,5 +1,6 @@
 package com.ssafy.a301.interview.repository;
 
+import com.ssafy.a301.interview.domain.InterviewMode;
 import com.ssafy.a301.interview.domain.InterviewSession;
 import com.ssafy.a301.interview.domain.SessionStatus;
 import jakarta.persistence.LockModeType;
@@ -21,6 +22,12 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
     Optional<InterviewSession> findByIdAndUserId(Long id, Long userId);
 
     long countByStatus(SessionStatus status);
+
+    long countByGroupIdAndMode(long groupId, InterviewMode mode);
+
+    /** 회원에게 since 뒤에 시작한 그 상태의 면접이 있는지(2.7 탈퇴 확인) */
+    boolean existsByUserIdAndStatusAndStartedAtAfter(
+            Long userId, SessionStatus status, OffsetDateTime since);
 
     interface PracticeDateCount {
         LocalDate getPracticeDate();
@@ -254,6 +261,17 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
                     + " where s.id = :id and s.user.id = :userId")
     Optional<InterviewSession> findForUpdate(@Param("id") long id, @Param("userId") long userId);
 
+    /**
+     * 지원서로 만든 개인 면접 중 플랜이 아직 없는 면접의 id. 지원서 주장을 받았을 때 주장을 기다리던 면접을 찾는다(AI 명세 1.4 claims.*). 지금 플랜을
+     * 만드는 중인지는 진행 상태(Redis)로 거른다.
+     */
+    @Query(
+            "select s.id from InterviewSession s where s.application.id = :applicationId"
+                    + " and s.groupId is null"
+                    + " and not exists (select p from InterviewPlan p where p.sessionId = s.id)"
+                    + " order by s.id")
+    List<Long> findPersonalIdsWithoutPlan(@Param("applicationId") long applicationId);
+
     /** AI 결과를 저장할 때 쓴다(회원 요청이 아니라 회원 id가 없음). 요청 처리(5.7·5.8)와 겹쳐도 면접 상태를 한 번에 하나씩 바꾼다. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select s from InterviewSession s where s.id = :id")
@@ -274,6 +292,10 @@ public interface InterviewSessionRepository extends JpaRepository<InterviewSessi
             """)
     List<InterviewSession> findAwaitingFirstQuestion(
             @Param("before") OffsetDateTime before, Limit limit);
+
+    /** 면접이 속한 그룹. 그룹 행부터 잠그기 전에 읽는다(잠금 순서: 그룹 → 면접). 개인 면접이거나 없으면 비어 있다 */
+    @Query("select s.groupId from InterviewSession s where s.id = :id")
+    Optional<Long> findGroupIdById(@Param("id") long id);
 
     /** 그룹 면접 참가자들의 면접을 id 순서로 잠근다(잠금 순서: 그룹 → 면접, docs/그룹면접-설계.md 9장) */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

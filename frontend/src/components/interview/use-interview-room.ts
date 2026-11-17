@@ -1,6 +1,6 @@
 "use client";
 
-import { Room, RoomEvent, RpcError, Track } from "livekit-client";
+import { Room, RoomEvent, RpcError, Track, TrackEvent, type LocalTrack } from "livekit-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { issueRoomToken } from "@/lib/interview/actions";
@@ -8,6 +8,9 @@ import {
   ANSWER_REJECTED_CODES,
   ANSWER_STATE_METHOD,
   ANSWER_SUBMIT_METHOD,
+  ATTITUDE_METHOD,
+  attitudeMessageSchema,
+  type AttitudeSample,
   QUESTION_METHOD,
   CHAT_INPUT_METHOD,
   FRAME_TOPIC,
@@ -21,6 +24,11 @@ import {
   answerSubmitPayload,
   answerSubmitResponseSchema,
   type AnswerStateMessage,
+  groupAnswerStateSchema,
+  groupQuestionMessageSchema,
+  groupReactionMessageSchema,
+  roomInfoSchema,
+  type RoomInfoSnapshot,
 } from "@/lib/interview/room-messages";
 import { STT_TOPIC, transcriptSchema } from "@/lib/interview/transcript";
 import type { ListeningActivity } from "@/lib/interviewer/reaction";
@@ -32,6 +40,8 @@ import type { ListeningActivity } from "@/lib/interviewer/reaction";
 // · API 명세 면접방 메시지(answer.state 수신 · answer.submit 전송) · RPC(https://docs.livekit.io/transport/data/rpc/)
 // · API 명세 녹화(화면은 카메라 영상을 H.264로 송출한다) · AI 명세 7장(candidate-video H.264 → mp4)
 // · 사용자 결정(2026-10-27: 카메라 송출이 실패해도 면접은 표시 없이 계속)
+// · API 명세 10.11 그룹 면접방(group): 방 정보(room metadata)로 차례 · 단계 · 마감을 받고, question · reaction은 지금 답변자의
+//   sessionId로 모두에게 온다(질문 순서는 답변자 면접 안의 순서라 답변자가 바뀌면 새 질문으로 본다)
 export type InterviewRoomStatus =
   "idle" | "connecting" | "listening" | "reconnecting" | "failed" | "sttFailed";
 
@@ -39,6 +49,17 @@ export interface RoomPresentation {
   question: QuestionMessage | null;
   reaction: ReactionSnapshot | null;
   listening: ListeningActivity | null;
+}
+
+/** 인상 점수 그래프에 남기는 기간. 이보다 오래된 점수는 버린다(사용자 결정 2026-11-12: 최근 30초 추이) */
+const ATTITUDE_HISTORY_MS = 30_000;
+
+/** 최근 30초 점수만 남긴다. 점수는 바뀔 때만 오므로 30초 전에 받은 마지막 점수는 그때까지 이어진 값이라, 30초 경계로 옮겨 남긴다 */
+function recentAttitude(samples: readonly AttitudeSample[], now: number): AttitudeSample[] {
+  const from = now - ATTITUDE_HISTORY_MS;
+  const inside = samples.filter((sample) => sample.receivedAt >= from);
+  const before = samples.findLast((sample) => sample.receivedAt < from);
+  return before ? [{ score: before.score, receivedAt: from }, ...inside] : inside;
 }
 
 const INITIAL = {
@@ -75,11 +96,14 @@ export function useInterviewRoom(
   stream: MediaStream | null,
   {
     listenOnly = false,
+    group = false,
     onAnswerState,
     questionSeq,
     onPresentation,
   }: {
     listenOnly?: boolean;
+    /** 그룹 면접방(API 명세 10.11) */
+    group?: boolean;
     onAnswerState?: (message: AnswerStateMessage) => void;
     questionSeq?: number;
     onPresentation?: (value: RoomPresentation | null) => void;
@@ -87,12 +111,21 @@ export function useInterviewRoom(
 ) {
   const microphone = listenOnly ? undefined : stream?.getAudioTracks()[0];
   const camera = listenOnly ? undefined : stream?.getVideoTracks()[0];
+  // 마이크를 다시 받아 트랙이 바뀌어도(useInterviewMedia) 방에 다시 들어가지 않는다. 있는지만 입장 조건으로 보고,
+  // 송출할 트랙은 이 값에서 꺼낸다(사용자 결정 2026-11-09: 마이크를 껐다 켜면 송출 트랙만 바꿔 이어 간다)
+  const hasMicrophone = microphone !== undefined;
+  const latestMicrophone = useRef(microphone);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState(INITIAL);
   const [question, setQuestion] = useState<QuestionMessage | null>(null);
   const [reaction, setReaction] = useState<ReactionSnapshot | null>(null);
   const [listening, setListening] = useState<ListeningActivity | null>(null);
-  const closedQuestions = useRef(new Set<number>());
+  const [attitude, setAttitude] = useState<AttitudeSample[]>([]);
+  const [roomInfo, setRoomInfo] = useState<RoomInfoSnapshot | null>(null);
+  // 마지막으로 잰 BE 시각 − 내 시각. 다시 들어가도 이어 쓴다
+  const clockOffset = useRef(0);
+  // 답을 낸 질문(면접 id:질문 순서). 그룹은 답변자마다 질문 순서가 1부터라 면접 id를 함께 쓴다
+  const closedQuestions = useRef(new Set<string>());
   const pendingSubmissions = useRef(new Map<Room, number>());
   const questionSequence = useRef(questionSeq);
   useEffect(() => {
@@ -109,11 +142,20 @@ export function useInterviewRoom(
   }, [question, reaction, listening, questionSeq, onPresentation]);
   useEffect(() => () => onPresentation?.(null), [onPresentation]);
   const retry = useCallback(() => {
+    setAttitude([]);
     setReaction(null);
     setListening(null);
     setAttempt((value) => value + 1);
   }, []);
   const connected = useRef<Room | null>(null);
+  useEffect(() => {
+    latestMicrophone.current = microphone;
+    // 이미 송출 중이면 보내는 트랙만 새 마이크로 바꾼다(LiveKit LocalTrack.replaceTrack → RTCRtpSender.replaceTrack:
+    // 재협상 · 재입장 없이 같은 발행물로 이어진다). 마이크 주인은 useInterviewMedia라 SDK가 끄거나 다시 받지 않게 한다.
+    const room = connected.current;
+    if (!room || !microphone) return;
+    void swapMicrophone(room, microphone).catch(() => {});
+  }, [microphone]);
   // 받은 함수가 바뀌어도 다시 입장하지 않도록 최신 함수만 기억한다.
   const answerState = useRef(onAnswerState);
   useEffect(() => {
@@ -121,7 +163,7 @@ export function useInterviewRoom(
   });
 
   useEffect(() => {
-    const track = microphone;
+    const track = latestMicrophone.current;
     if (!track && !listenOnly) return;
     const room = new Room({ stopLocalTrackOnUnpublish: false });
     const lifetime = new AbortController();
@@ -134,48 +176,93 @@ export function useInterviewRoom(
     let sttStatus: InterviewRoomStatus = "connecting";
     const retiredStreams = new Set<string>();
     let latestQuestion: QuestionMessage | null = null;
-    const reactionSequences = new Map<number, number>();
+    // 면접(답변자)마다 마지막으로 받은 질문. 그룹은 답변자가 번갈아 바뀌어 늦게 온 지난 메시지를 면접별로 걸러야 한다
+    const lastQuestions = new Map<number, QuestionMessage>();
+    const reactionSequences = new Map<string, number>();
     closedQuestions.current.clear();
 
-    room.registerRpcMethod(REACTION_METHOD, async (data) => {
-      if (disposed || !room.remoteParticipants.get(data.callerIdentity)?.isAgent) return "";
+    /** 지금 질문(면접 id · 순서). 그룹은 지금 답변자의 질문, 개인은 메시지 · 5.5 중 뒤 순서 */
+    function activeQuestion(): { owner: number; seq: number } | null {
+      if (group)
+        return latestQuestion && { owner: latestQuestion.sessionId, seq: latestQuestion.seq };
+      return {
+        owner: sessionId,
+        seq: Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0),
+      };
+    }
+    /** 내 지금 질문 순서(자막 · 답변 상태 대상). 그룹에서 지금 질문이 내 것이 아니면 0 */
+    function myActiveSeq() {
+      const active = activeQuestion();
+      return active?.owner === sessionId ? active.seq : 0;
+    }
+
+    // 면접관(에이전트)이 보낸 RPC만 받는다. 응답은 늘 빈 글이고(에이전트는 응답을 쓰지 않는다), 받아들일지는 아래 함수들이 정한다.
+    const fromAgent = (identity: string) => Boolean(room.remoteParticipants.get(identity)?.isAgent);
+
+    /** 면접관 리액션. 지금 질문의 것이 아니거나, 질문을 말하는 중 · 답을 낸 뒤이거나, 늦게 온 것은 버린다 */
+    function acceptReaction(payload: string) {
       try {
-        if (new TextEncoder().encode(data.payload).length > 15 * 1024) return "";
-        const parsed = reactionMessageSchema.safeParse(JSON.parse(data.payload));
-        if (!parsed.success || parsed.data.sessionId !== sessionId) return "";
+        if (new TextEncoder().encode(payload).length > 15 * 1024) return;
+        const parsed = (group ? groupReactionMessageSchema : reactionMessageSchema).safeParse(
+          JSON.parse(payload),
+        );
+        if (!parsed.success) return;
         const message = parsed.data;
-        const active = Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0);
+        // 그룹: 지금 답변자(질문 메시지의 sessionId)의 질문에 대한 리액션만 받는다
         if (
-          message.questionSeq !== active ||
+          group ? message.sessionId !== latestQuestion?.sessionId : message.sessionId !== sessionId
+        )
+          return;
+        const active = activeQuestion();
+        const activeKey = active && questionKey(active.owner, active.seq);
+        if (
+          !active ||
+          !activeKey ||
+          message.questionSeq !== active.seq ||
           latestQuestion?.speech === "started" ||
-          closedQuestions.current.has(active) ||
+          closedQuestions.current.has(activeKey) ||
           pendingSubmissions.current.has(room)
         )
-          return "";
-        if (listenOnly && message.interrupt !== null) return "";
-        if (message.seq <= (reactionSequences.get(active) ?? 0)) return "";
-        reactionSequences.set(active, message.seq);
+          return;
+        if (listenOnly && message.interrupt !== null) return;
+        if (message.seq <= (reactionSequences.get(activeKey) ?? 0)) return;
+        reactionSequences.set(activeKey, message.seq);
         setReaction({ message, receivedAt: performance.now() });
       } catch {
         // 형식이 잘못된 리액션은 면접 진행에 반영하지 않는다.
       }
-      return "";
-    });
+    }
 
-    room.registerRpcMethod(QUESTION_METHOD, async (data) => {
-      if (disposed || !room.remoteParticipants.get(data.callerIdentity)?.isAgent) return "";
+    /** 면접관 질문. 앞선 질문이거나, 같은 질문의 말하기 시작이 아닌 소식이 다시 온 것은 버린다 */
+    function acceptQuestion(payload: string) {
       try {
-        const parsed = questionMessageSchema.safeParse(JSON.parse(data.payload));
-        if (!parsed.success || parsed.data.sessionId !== sessionId) return "";
+        const parsed = (group ? groupQuestionMessageSchema : questionMessageSchema).safeParse(
+          JSON.parse(payload),
+        );
+        if (!parsed.success || (!group && parsed.data.sessionId !== sessionId)) return;
         const message = parsed.data;
+        // 같은 면접(답변자)의 지난 질문 · 이미 받은 소식은 버린다. 그룹은 답변자가 바뀌면 순서와 상관없이 새 질문이다
+        const last = lastQuestions.get(message.sessionId);
+        const sameAnswerer = latestQuestion?.sessionId === message.sessionId;
+        // 그룹: 지금 답변자가 아닌 사람의 '말하기 끝' 소식은 다음 답변자 차례 뒤에 늦게 온 것이라 버린다
+        if (group && latestQuestion && !sameAnswerer && message.speech !== "started") return;
+        // 그룹: 답변 중 나갔던 사람이 돌아오면 같은 순서로 다시 묻는다(그룹 설계 6.9). 같은 순서의 새 '말하기 시작'은 받는다
+        const reasked =
+          group &&
+          last?.seq === message.seq &&
+          message.speech === "started" &&
+          last.speech !== "started";
         if (
-          latestQuestion &&
-          (message.seq < latestQuestion.seq ||
-            (message.seq === latestQuestion.seq && latestQuestion.speech !== "started"))
+          last &&
+          !reasked &&
+          (message.seq < last.seq || (message.seq === last.seq && last.speech !== "started"))
         )
-          return "";
+          return;
+        lastQuestions.set(message.sessionId, message);
         latestQuestion = message;
-        if (message.speech === "started") {
+        if (message.speech === "started" || (group && !sameAnswerer)) {
+          // 새 질문(꼬리질문 포함)이면 지난 답변의 인상 점수는 지운다
+          setAttitude([]);
           setReaction(null);
           setListening(null);
           if (currentStream) retiredStreams.add(currentStream);
@@ -184,12 +271,43 @@ export function useInterviewRoom(
       } catch {
         // 잘못된 본문은 화면에 반영하지 않는다.
       }
+    }
+
+    room.registerRpcMethod(REACTION_METHOD, async (data) => {
+      if (!disposed && fromAgent(data.callerIdentity)) acceptReaction(data.payload);
       return "";
     });
+    room.registerRpcMethod(QUESTION_METHOD, async (data) => {
+      if (!disposed && fromAgent(data.callerIdentity)) acceptQuestion(data.payload);
+      return "";
+    });
+
+    /** 인상 점수(AI 명세 6.3 interview.attitude). 화상 답변 중에만 오고, 질문을 말하는 동안 늦게 온 것은 버린다 */
+    function acceptAttitude(payload: string) {
+      try {
+        const parsed = attitudeMessageSchema.safeParse(JSON.parse(payload));
+        if (!parsed.success || parsed.data.sessionId !== sessionId) return;
+        if (latestQuestion?.speech === "started") return;
+        const now = performance.now();
+        setAttitude((previous) => [
+          ...recentAttitude(previous, now),
+          { score: parsed.data.score, receivedAt: now },
+        ]);
+      } catch {
+        // 형식이 잘못된 점수는 표시하지 않는다.
+      }
+    }
+    if (!listenOnly) {
+      room.registerRpcMethod(ATTITUDE_METHOD, async (data) => {
+        if (!disposed && fromAgent(data.callerIdentity)) acceptAttitude(data.payload);
+        return "";
+      });
+    }
 
     function fail() {
       if (!disposed) {
         failed = true;
+        setAttitude([]);
         setReaction(null);
         setListening(null);
         setState((previous) => ({ ...previous, status: "failed" }));
@@ -208,7 +326,32 @@ export function useInterviewRoom(
       if (!disposed) setState((previous) => ({ ...previous, status: sttStatus }));
     });
     room.on(RoomEvent.Disconnected, fail);
-    track?.addEventListener("ended", fail);
+
+    // 그룹 면접방 정보(API 명세 10.11). 들어갈 때와 바뀔 때 받고, 가진 차례 번호(turnVersion) 이하는 버린다.
+    // serverTime은 그 정보를 만든 BE 시각이라 바뀐 순간(이벤트)에 받은 것으로만 시계 차이를 잰다. 들어갈 때 방에 있던 정보는
+    // 언제 만든 것인지 몰라(만든 뒤 흐른 시간만큼 남은 시간이 늘어 보인다) 전에 잰 차이(처음이면 0)를 쓴다.
+    let turnVersion = -1;
+    function acceptRoomInfo(metadata: string | undefined, fresh = true) {
+      if (!group || disposed || !metadata) return;
+      try {
+        const parsed = roomInfoSchema.safeParse(JSON.parse(metadata));
+        if (!parsed.success || parsed.data.turnVersion <= turnVersion) return;
+        turnVersion = parsed.data.turnVersion;
+        const measured = Date.parse(parsed.data.serverTime) - Date.now();
+        if (fresh && Number.isFinite(measured)) clockOffset.current = measured;
+        setRoomInfo({ info: parsed.data, offsetMs: clockOffset.current });
+      } catch {
+        // 형식이 틀린 방 정보는 버린다.
+      }
+    }
+    room.on(RoomEvent.RoomMetadataChanged, (metadata) => acceptRoomInfo(metadata));
+    let publishedMicrophone: LocalTrack | undefined;
+    const keepMicrophoneOn = (muted: LocalTrack) => {
+      if (disposed || muted.mediaStreamTrack.readyState !== "live") return;
+      void muted.unmute().catch(() => {});
+    };
+    // 마이크 트랙이 끝나도(장치를 빼거나 끔) 방 연결은 실패로 보지 않는다. 마이크는 useInterviewMedia가 다시 받고,
+    // 그동안은 소리가 없어 마이크 끊김 토스트가 알린다(기획 메모 S06-F: 연결 끊김은 배너 · 카드, 마이크 끊김은 토스트).
 
     // 면접관(에이전트)의 질문 음성을 재생한다(AI 명세 6.2 질문).
     const voices = new Set<HTMLMediaElement>();
@@ -241,9 +384,7 @@ export function useInterviewRoom(
           if (retiredStreams.has(snapshot.streamId)) return;
           if (currentStream !== snapshot.streamId) {
             if (currentStream)
-              closedQuestions.current.delete(
-                Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0),
-              );
+              closedQuestions.current.delete(questionKey(sessionId, myActiveSeq()));
             if (currentStream) retiredStreams.add(currentStream);
             currentStream = snapshot.streamId;
             latestText = "";
@@ -254,7 +395,7 @@ export function useInterviewRoom(
           revision = snapshot.revision;
           sttStatus = snapshot.state === "failed" ? "sttFailed" : "listening";
           const caption = (snapshot.confirmedText + snapshot.interimText).trim();
-          const active = Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0);
+          const active = myActiveSeq();
           if (snapshot.state === "failed" || !caption) setListening(null);
           else if (
             !listenOnly &&
@@ -264,7 +405,7 @@ export function useInterviewRoom(
             caption !== latestText &&
             active > 0 &&
             latestQuestion?.speech !== "started" &&
-            !closedQuestions.current.has(active)
+            !closedQuestions.current.has(questionKey(sessionId, active))
           ) {
             setListening({
               questionSeq: active,
@@ -286,18 +427,19 @@ export function useInterviewRoom(
     });
 
     // 에이전트의 답변 상태(자동 제출 · 제출됨 · 제출 실패 등). 화면이 할 일은 받은 쪽이 정한다.
-    room.registerRpcMethod(ANSWER_STATE_METHOD, async (data) => {
-      if (!room.remoteParticipants.get(data.callerIdentity)?.isAgent) return "";
+    function acceptAnswerState(payload: string) {
       try {
-        const parsed = answerStateSchema.safeParse(JSON.parse(data.payload));
+        const parsed = (group ? groupAnswerStateSchema : answerStateSchema).safeParse(
+          JSON.parse(payload),
+        );
         if (!disposed && parsed.success && parsed.data.sessionId === sessionId) {
-          if (parsed.data.seq === Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0))
-            setListening(null);
+          const current = parsed.data.seq === myActiveSeq();
+          if (current) setListening(null);
           if (
-            parsed.data.seq === Math.max(latestQuestion?.seq ?? 0, questionSequence.current ?? 0) &&
+            current &&
             ["autoSubmitted", "submitted", "submitFailed"].includes(parsed.data.state)
           ) {
-            closedQuestions.current.add(parsed.data.seq);
+            closedQuestions.current.add(questionKey(sessionId, parsed.data.seq));
             setReaction(null);
             setListening(null);
           }
@@ -306,6 +448,9 @@ export function useInterviewRoom(
       } catch {
         // 잘못된 메시지는 버린다.
       }
+    }
+    room.registerRpcMethod(ANSWER_STATE_METHOD, async (data) => {
+      if (fromAgent(data.callerIdentity)) acceptAnswerState(data.payload);
       return "";
     });
 
@@ -314,9 +459,11 @@ export function useInterviewRoom(
       try {
         const access = await issueRoomToken(sessionId);
         if (disposed) return;
+        setAttitude([]);
         setReaction(null);
         setListening(null);
         setQuestion(null);
+        setRoomInfo(null);
         if (!access.ok || track?.readyState === "ended") {
           fail();
           return;
@@ -327,6 +474,7 @@ export function useInterviewRoom(
           return;
         }
         connected.current = room;
+        acceptRoomInfo(room.metadata, false);
         // 채팅은 송출하지 않는다(웹 Swagger 5.4). 들어가면 면접관 음성을 듣는 중이다(STT 메시지는 오지 않는다).
         if (!track) {
           sttStatus = "listening";
@@ -339,6 +487,15 @@ export function useInterviewRoom(
           await room.disconnect(false);
           return;
         }
+        // 앞 마이크가 끝나 LiveKit이 송출을 음소거해 둔 뒤 새 마이크로 바꾸는 사이에 음소거가 늦게 걸려도 다시 푼다
+        // (LocalParticipant handleTrackEnded → track.mute()는 비동기다). 지금 트랙이 살아 있을 때만 푼다.
+        publishedMicrophone = room.localParticipant.getTrackPublication(
+          Track.Source.Microphone,
+        )?.track;
+        publishedMicrophone?.on(TrackEvent.Muted, keepMicrophoneOn);
+        // 송출하는 동안 마이크를 다시 받았으면 보내는 트랙을 새 마이크로 바꾼다.
+        const now = latestMicrophone.current;
+        if (now && now !== track) await swapMicrophone(room, now);
         if (camera) await publishCamera(room, camera);
       } catch {
         fail();
@@ -354,14 +511,15 @@ export function useInterviewRoom(
       room.unregisterRpcMethod(ANSWER_STATE_METHOD);
       room.unregisterRpcMethod(QUESTION_METHOD);
       room.unregisterRpcMethod(REACTION_METHOD);
-      track?.removeEventListener("ended", fail);
+      if (!listenOnly) room.unregisterRpcMethod(ATTITUDE_METHOD);
       room.unregisterTextStreamHandler(STT_TOPIC);
+      publishedMicrophone?.off(TrackEvent.Muted, keepMicrophoneOn);
       room.removeAllListeners();
       for (const element of voices) element.remove();
       // 마이크 소유자는 기존 useInterviewMedia다. SDK가 원본 트랙을 중지하지 않게 한다.
       void room.disconnect(false);
     };
-  }, [sessionId, microphone, camera, listenOnly, attempt]);
+  }, [sessionId, hasMicrophone, camera, listenOnly, group, attempt]);
 
   // [답변 완료]를 에이전트에 보낸다(answer.submit). 방에 들어가 있지 않거나 에이전트가 없으면 보내지 못한다.
   const submitAnswer = useCallback(
@@ -380,7 +538,7 @@ export function useInterviewRoom(
         });
         if (connected.current !== room) return "failed";
         if (!accepted(response)) return "rejected";
-        closedQuestions.current.add(seq);
+        closedQuestions.current.add(questionKey(sessionId, seq));
         setReaction(null);
         setListening(null);
         return "accepted";
@@ -437,7 +595,49 @@ export function useInterviewRoom(
     [listenOnly],
   );
 
-  return { ...state, question, reaction, retry, submitAnswer, sendChatInput, sendFrame };
+  // [마이크 확인]에서 녹음하는 동안 송출만 멈춘다. 내 화면의 마이크(파형 · 녹음)는 그대로 듣고, 면접관(에이전트)에게는
+  // 그동안 소리가 가지 않아 테스트한 말이 답변에 섞이지 않는다(사용자 결정 2026-11-09 · LiveKit LocalTrack.pauseUpstream).
+  const pauseMicrophone = useCallback(async (paused: boolean) => {
+    const track = connected.current?.localParticipant.getTrackPublication(
+      Track.Source.Microphone,
+    )?.track;
+    if (!track) return;
+    try {
+      await (paused ? track.pauseUpstream() : track.resumeUpstream());
+    } catch {
+      // 멈추지 못하면 그대로 보낸다(테스트한 말이 답변에 섞일 수 있다).
+    }
+  }, []);
+
+  return {
+    ...state,
+    question,
+    reaction,
+    attitude,
+    roomInfo,
+    retry,
+    submitAnswer,
+    sendChatInput,
+    sendFrame,
+    pauseMicrophone,
+  };
+}
+
+/**
+ * 송출 중인 마이크를 새 트랙으로 바꾼다(LiveKit LocalTrack.replaceTrack → RTCRtpSender.replaceTrack: 재협상 · 재입장 없이
+ * 같은 발행물로 이어진다). 마이크 주인은 useInterviewMedia라 SDK가 끄거나 다시 받지 않게 한다(userProvidedTrack).
+ * 앞 트랙이 끝나면 LiveKit은 사용자 제공 트랙의 송출을 음소거해 두고(LocalParticipant handleTrackEnded → track.mute()),
+ * 바꿀 때 새 트랙도 그 상태에 맞춰 enabled=false로 끈다(LocalTrack.setMediaStreamTrack). 그대로 두면 새 마이크도
+ * 화면 파형 · 면접관 모두 소리가 0이므로, 바꾼 뒤 음소거와 송출 멈춤을 푼다(livekit-client 2.23 소스 기준).
+ */
+async function swapMicrophone(room: Room, next: MediaStreamTrack) {
+  const published = room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track;
+  if (!published) return;
+  if (published.mediaStreamTrack !== next) {
+    await published.replaceTrack(next, { userProvidedTrack: true });
+  }
+  if (published.isMuted) await published.unmute();
+  if (published.isUpstreamPaused) await published.resumeUpstream();
 }
 
 /**
@@ -455,4 +655,9 @@ async function publishCamera(room: Room, camera: MediaStreamTrack) {
   } catch {
     // 카메라 송출 실패는 면접 진행에 영향을 주지 않는다.
   }
+}
+
+/** 답을 낸 질문 · 리액션 순서를 기억하는 키(면접 id:질문 순서) */
+function questionKey(owner: number, seq: number) {
+  return `${owner}:${seq}`;
 }

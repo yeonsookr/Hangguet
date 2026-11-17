@@ -44,7 +44,8 @@ API 명세 면접방 메시지의 화상 답변 끝 판단.
   답변 전달과 오리 면접관의 효과음 대기가 생성 시간과 겹쳐 계산된다.
   답변이 끝난 시점부터 FOLLOWUP_TIMEOUT 안에 생성하지 못하거나 실패하면
   예비 질문을 출제한다. 미리 합성하지 않은 5번 예비 질문은 이때 합성한다.
-  4·5번은 한 번에 생성하므로 함께 대체한다.
+  3번 답변 뒤에는 4번만 생성하고, 5번은 4번 생성 결과에 따라 준비한다(AI 명세 2.2 표).
+  5번은 4번 답변이 끝날 때까지 준비되지 않았으면 그때부터 FOLLOWUP_TIMEOUT만큼 기다린다.
   화상 답변을 BE에 전송하지 않았으면(저장할 수 없는 답변) 생성한 질문도 출제하지 않는다.
   채팅은 [답변 완료]에 담긴 답변 글로 생성하고, 글이 없으면 생성하지 않는다.
 """
@@ -130,8 +131,14 @@ class FollowupGenerator(Protocol):
     """꼬리질문 생성기다. 생성하지 못하면 FollowupError를 발생시킨다."""
 
     async def generate(
-        self, persona: Persona, question: AssignedQuestion, answer: str, count: int
-    ) -> tuple[AssignedQuestion, ...]: ...
+        self,
+        persona: Persona,
+        question: AssignedQuestion,
+        answer: str,
+        previous: AssignedQuestion | None = None,
+        *,
+        late: bool = False,
+    ) -> AssignedQuestion: ...
 
 
 class CaptureSession(Protocol):
@@ -160,7 +167,6 @@ CaptureOpener = Callable[
 StateSender = Callable[[str, str], Coroutine[Any, Any, None]]
 # 출제할 질문과 미리 합성한 음성. 합성에 실패했으면 음성은 None이다
 Prepared = tuple[AssignedQuestion, SpeechAudio | None]
-Followups = tuple[AssignedQuestion, ...]
 
 
 @dataclass(frozen=True)
@@ -225,6 +231,8 @@ class InterviewRunner:
         self._submitted_content: str | None = None
         # 꼬리질문 생성과 꼬리질문으로 교체한 예비 질문 합성. 면접이 끝날 때 정리한다
         self._background: list[asyncio.Task[Any]] = []
+        # 순서별 답변이 끝난 이벤트 루프 시각. 5번 꼬리질문을 기다리는 기준이다(AI 명세 2.2)
+        self._answer_ends: dict[int, asyncio.Future[float]] = {}
 
     def candidate_joined(self, identity: str) -> None:
         # 퇴장 표시는 진행 중인 질문·답변이 확인한 뒤 지운다.
@@ -370,64 +378,157 @@ class InterviewRunner:
         전송하지 않은 답변의 꼬리질문은 출제하지 않는다.
         꼬리질문 순서의 음성 준비는
         생성 결과를 기다려 꼬리질문이나 예비 질문을 합성하는 작업으로 교체한다.
+        3번 답변 뒤에는 4번만 생성하고, 5번은 4번 생성 결과에 따라 준비한다(AI 명세 2.2 표).
         """
         saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         targets = FOLLOWUP_SEQS.get(seq)
         if targets is None or self._followups is None or answer is None or not answer.strip():
             return saved
-        generation = asyncio.create_task(
-            self._generate(seq, answer, len(targets), ended + FOLLOWUP_TIMEOUT, saved)
-        )
-        self._background.append(generation)
-        for index, target in enumerate(targets):
-            planned = self._prepared.get(target)
-            if planned is not None:
-                self._background.append(planned)
-            # 예비 질문 합성이 없으면(5번) 앞 질문 합성 뒤에 합성해 동시 요청을 하나로 둔다
-            after = planned or self._prepared.get(target - 1)
-            self._prepared[target] = asyncio.create_task(
-                self._prepare_followup(generation, index, target, planned, after)
-            )
+        first, *rest = targets
+        # 대기 상한을 넘겨 생성된 질문을 다음 순서에서 사용할 때만 늦은 응답까지 기다린다
+        generation = self._spawn(self._generate(seq, answer, None, late=bool(rest)))
+        asked = self._spawn(self._within_limit(generation, ended + FOLLOWUP_TIMEOUT, first, saved))
+        self._replace_with_followup(first, asked)
+        for target in rest:
+            following = self._spawn(self._following(seq, answer, generation, asked, target, saved))
+            self._replace_with_followup(target, following)
         return saved
 
+    def _spawn[T](self, coroutine: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+        task = asyncio.create_task(coroutine)
+        self._background.append(task)
+        return task
+
+    def _replace_with_followup(
+        self, seq: int, question: asyncio.Task[AssignedQuestion | None]
+    ) -> None:
+        planned = self._prepared.get(seq)
+        if planned is not None:
+            self._background.append(planned)
+        # 예비 질문 합성이 없으면(5번) 앞 질문 합성 뒤에 합성해 동시 요청을 하나로 둔다
+        after = planned or self._prepared.get(seq - 1)
+        self._prepared[seq] = asyncio.create_task(
+            self._prepare_followup(question, seq, planned, after)
+        )
+
     async def _generate(
-        self, seq: int, answer: str, count: int, deadline: float, saved: asyncio.Future[bool]
-    ) -> Followups | None:
+        self, seq: int, answer: str, previous: AssignedQuestion | None, *, late: bool
+    ) -> AssignedQuestion | None:
+        """seq번 답변으로 꼬리질문 1개를 생성한다. 생성하지 못하면 None이다."""
         assert self._followups is not None
-        question = self._issued(seq)
         try:
-            async with asyncio.timeout_at(deadline):
-                followups = await self._followups.generate(
-                    self._assignment.persona, question, answer, count
-                )
-        except (TimeoutError, FollowupError) as e:
-            log.warning("꼬리질문을 생성하지 못해 예비 질문을 출제한다: %r", e, extra={"seq": seq})
-            return None
+            return await self._followups.generate(
+                self._assignment.persona, self._issued(seq), answer, previous, late=late
+            )
+        except FollowupError as e:
+            log.warning("꼬리질문 생성 실패: %r", e, extra={"seq": seq})
         except Exception:
             # 생성 실패는 면접 진행에 영향을 주지 않아야 하므로(AI 명세 6.5)
             # 예상하지 못한 오류도 예비 질문으로 진행하고, 원인을 찾도록 호출 경로를 남긴다
             log.exception("꼬리질문 생성 중 예상하지 못한 오류", extra={"seq": seq})
+        return None
+
+    async def _within_limit(
+        self,
+        generation: asyncio.Task[AssignedQuestion | None],
+        deadline: float,
+        seq: int,
+        saved: asyncio.Future[bool],
+    ) -> AssignedQuestion | None:
+        """deadline까지 생성되면 seq번으로 출제할 질문이고, 아니면 None(예비 질문)이다.
+
+        생성은 중단하지 않는다. 5번이 대기 상한을 넘겨 생성된 4번 질문을 사용하기 때문이다.
+        """
+        remaining = deadline - asyncio.get_running_loop().time()
+        done, _ = await asyncio.wait((generation,), timeout=max(0.0, remaining))
+        return await self._issue(generation if generation in done else None, seq, saved)
+
+    async def _following(
+        self,
+        seq: int,
+        answer: str,
+        generation: asyncio.Task[AssignedQuestion | None],
+        asked: asyncio.Task[AssignedQuestion | None],
+        target: int,
+        saved: asyncio.Future[bool],
+    ) -> AssignedQuestion | None:
+        """target번으로 출제할 질문이다. 준비하지 못하면 None(예비 질문)이다.
+
+        앞 순서의 답변이 끝날 때까지 준비되지 않았으면 그때부터 대기 상한만큼 기다린다(AI 명세 2.2).
+        """
+        produced = self._spawn(self._produce_following(seq, answer, generation, asked))
+        ended = self._answer_end(target - 1)
+        done, _ = await asyncio.wait((produced, ended), return_when=asyncio.FIRST_COMPLETED)
+        if produced not in done:
+            remaining = ended.result() + FOLLOWUP_TIMEOUT - asyncio.get_running_loop().time()
+            done, _ = await asyncio.wait((produced,), timeout=max(0.0, remaining))
+        return await self._issue(produced if produced in done else None, target, saved)
+
+    async def _produce_following(
+        self,
+        seq: int,
+        answer: str,
+        generation: asyncio.Task[AssignedQuestion | None],
+        asked: asyncio.Task[AssignedQuestion | None],
+    ) -> AssignedQuestion | None:
+        """4번 생성 결과에 따라 5번 질문을 준비한다(AI 명세 2.2 표)."""
+        await asyncio.wait((asked,))
+        previous = None if asked.cancelled() else asked.result()
+        if previous is not None:
+            # 4번이 대기 상한 안에 생성되면 그 질문과 다른 측면을 묻도록 함께 전달한다
+            return await self._generate(seq, answer, previous, late=True)
+        await asyncio.wait((generation,))
+        late = None if generation.cancelled() else generation.result()
+        if late is not None:
+            # 4번이 대기 상한을 넘겨 생성되면 그 질문을 5번으로 출제한다
+            return late
+        # 4번 생성에 실패하면 앞 질문 없이 생성한다.
+        # 4번으로 출제한 예비 질문은 3번 답변의 꼬리질문과 겹칠 가능성이 낮아 전달하지 않는다
+        return await self._generate(seq, answer, None, late=True)
+
+    async def _issue(
+        self,
+        task: asyncio.Task[AssignedQuestion | None] | None,
+        seq: int,
+        saved: asyncio.Future[bool],
+    ) -> AssignedQuestion | None:
+        question = None if task is None or task.cancelled() else task.result()
+        if question is None:
+            reason = "timeout" if task is None else "failed"
+            log.warning(
+                "꼬리질문을 생성하지 못해 예비 질문을 출제한다 reason=%s",
+                reason,
+                extra={"seq": seq},
+            )
             return None
         # BE에 전송하지 않은 답변을 파고드는 질문은 출제하지 않는다(AI 명세 2.2)
-        return followups if await saved else None
+        return question if await saved else None
+
+    def _answer_end(self, seq: int) -> asyncio.Future[float]:
+        """seq번 답변이 끝난 이벤트 루프 시각이다. 끝나기 전에는 완료되지 않는다."""
+        if seq not in self._answer_ends:
+            self._answer_ends[seq] = asyncio.get_running_loop().create_future()
+        return self._answer_ends[seq]
+
+    def _answer_ended(self, seq: int, ended: float) -> None:
+        future = self._answer_end(seq)
+        if not future.done():
+            future.set_result(ended)
 
     async def _prepare_followup(
         self,
-        generation: asyncio.Task[Followups | None],
-        index: int,
+        question_task: asyncio.Task[AssignedQuestion | None],
         seq: int,
         planned: asyncio.Task[Prepared] | None,
         after: asyncio.Task[Prepared] | None,
     ) -> Prepared:
-        await asyncio.wait((generation,))
-        followups = None if generation.cancelled() else generation.result()
+        await asyncio.wait((question_task,))
+        question = None if question_task.cancelled() else question_task.result()
         if after is not None:
             await asyncio.wait((after,))
-        if followups is not None:
-            question = followups[index]
-        elif planned is not None:
-            return planned.result()
-        else:
+        if question is None:
+            if planned is not None:
+                return planned.result()
             question = self._assignment.questions[seq]
         return question, await self._asker.prepare(seq, question)
 
@@ -467,6 +568,7 @@ class InterviewRunner:
             # 채팅 답변은 화면이 답변 제출 API(5.7)로 이미 저장했다
             ended = asyncio.get_running_loop().time()
             self._start_followup(seq, self._submitted_content, ended).set_result(True)
+            self._answer_ended(seq, ended)
             if self._reactions is not None:
                 await self._reactions.stop()
             return True
@@ -512,6 +614,7 @@ class InterviewRunner:
             await session.aclose()
         # 답변 끝(7초·[답변 완료])이나 STT 실패로만 반복을 끝내므로 끝난 이유가 있다
         assert self._finish is not None
+        self._answer_ended(seq, ended)
         saved = self._start_followup(seq, answer.content, ended)
         saved.set_result(
             await self._deliver(FinishedAnswer(seq, answer, self._finish), destination)

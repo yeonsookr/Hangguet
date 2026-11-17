@@ -10,7 +10,7 @@ from livekit import rtc
 from livekit.agents import AgentServer, AutoSubscribe
 
 from app.agent.answer_capture import CapturedAnswer
-from app.agent.assignment import parse_assignment
+from app.agent.assignment import Assignment, parse_assignment
 from app.agent.jev import JevJudge
 from app.agent.main import (
     RoomCapture,
@@ -81,8 +81,9 @@ def test_server_shutdown_releases_waiting_job() -> None:
 def test_connection_failure_does_not_leave_listener() -> None:
     ctx = context()
     ctx.connect = AsyncMock(side_effect=ConnectionError("unavailable"))
+    entering = entrypoint(ctx)
     with pytest.raises(ConnectionError):
-        asyncio.run(entrypoint(ctx))
+        asyncio.run(entering)
     ctx.room.off.assert_called_once_with("disconnected", ctx.room.on.call_args.args[1])
 
 
@@ -244,12 +245,14 @@ def test_stt_failure_sends_targeted_failure_and_closes_stream() -> None:
             return_value=Mock(identity="candidate", track_publications={})
         )
         stream = Mock(aclose=AsyncMock())
+        ended = asyncio.Event()
+        settings = SttSettings("test")
         with (
             patch("app.agent.main.rtc.AudioStream.from_participant", return_value=stream),
             patch("app.agent.main.SonioxSTT.run", side_effect=ConnectionError("unavailable")),
             pytest.raises(ConnectionError, match="unavailable"),
         ):
-            await transcribe_participant(ctx, asyncio.Event(), SttSettings("test"))
+            await transcribe_participant(ctx, ended, settings)
         deliveries = ctx.room.local_participant.send_text.await_args_list
         assert json.loads(deliveries[-1].args[0])["state"] == "failed"
         assert deliveries[-1].kwargs["destination_identities"] == ["candidate"]
@@ -275,8 +278,10 @@ def test_audio_stream_errors_still_remove_listeners(failure: str) -> None:
                 factory.return_value = stream
             stt.return_value.run = AsyncMock()
             stt.return_value.transcript.final_count = 0
+            ended = asyncio.Event()
+            settings = SttSettings("test")
             with pytest.raises(RuntimeError, match=f"stream {failure} failed"):
-                await transcribe_participant(ctx, asyncio.Event(), SttSettings("test"))
+                await transcribe_participant(ctx, ended, settings)
         assert ctx.room.off.call_count == 2
 
     asyncio.run(run())
@@ -443,7 +448,7 @@ def test_be_assignment_is_read_from_job_metadata() -> None:
     ctx = context()
     ctx.job.metadata = ASSIGNMENT_JSON
     assignment = job_assignment(ctx)
-    assert assignment is not None
+    assert isinstance(assignment, Assignment)
     assert assignment.session_id == 55
     assert assignment.current_seq == 1
 
@@ -483,6 +488,7 @@ def test_interview_subscribes_candidate_microphone_only_for_video(
     async def run() -> None:
         ctx = context()
         assignment = parse_assignment(ASSIGNMENT_JSON.replace("VIDEO", mode))
+        assert isinstance(assignment, Assignment)
         mic = Mock(source=rtc.TrackSource.SOURCE_MICROPHONE)
         candidate = Mock(identity="candidate", track_publications={"mic": mic})
         ctx.room.remote_participants = {"candidate": candidate}
@@ -507,6 +513,7 @@ def test_question_speaker_uses_elevenlabs_key_and_result_queue(
     monkeypatch.setenv("ELEVENLABS_API_KEY", "voice-key")
     ctx = context()
     assignment = parse_assignment(ASSIGNMENT_JSON)
+    assert isinstance(assignment, Assignment)
     with (
         patch("app.agent.main.QuestionSpeaker") as speaker,
         patch("app.agent.main.create_publisher_redis") as redis,
@@ -550,3 +557,64 @@ def test_room_capture_resends_subtitles_and_forwards_stt_state() -> None:
         on_stt_state(SttState.RECONNECTED)
         publisher.return_value.reconnected.assert_called_once_with()
     assert states == [SttState.RECONNECTING, SttState.RECONNECTED]
+
+
+def interview_context() -> Mock:
+    """배정 정보가 있는 면접방이다. 면접 진행은 끝나지 않는 작업으로 바꿔 연결 종료만 본다."""
+    ctx = context()
+    ctx.job.metadata = ASSIGNMENT_JSON
+    ctx.room.name = "interview-55"
+    return ctx
+
+
+async def never_ends(*_args: object) -> None:
+    await asyncio.Event().wait()
+
+
+def disconnect_interview(reason: rtc.DisconnectReason.ValueType, results: Mock) -> None:
+    async def run() -> None:
+        ctx = interview_context()
+        task = asyncio.create_task(entrypoint(ctx))
+        await asyncio.sleep(0)
+        ctx.room.on.call_args.args[1](reason)
+        await asyncio.wait_for(task, timeout=1)
+
+    with (
+        patch("app.agent.main.run_interview", side_effect=never_ends),
+        patch("app.agent.main.question_speaker", return_value=Mock(aclose=AsyncMock())),
+        patch("app.agent.main.agent_results", return_value=results),
+    ):
+        asyncio.run(run())
+
+
+def test_room_closed_by_livekit_reports_room_closed() -> None:
+    """지원자가 모두 떠나 LiveKit이 방을 닫으면 BE가 면접을 끝내도록 알린다(AI 명세 1.4·6.5)."""
+    results = Mock()
+    disconnect_interview(rtc.DisconnectReason.ROOM_CLOSED, results)
+    results.publish.assert_called_once_with(ResultType.ROOM_CLOSED, 55, {})
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        # BE가 끝내기 · 시작 실패로 방을 지웠으면 이미 처리했다
+        rtc.DisconnectReason.ROOM_DELETED,
+        # 연결만 끊겼으면 방이 남아 있고 LiveKit이 새 에이전트를 배정한다
+        rtc.DisconnectReason.SIGNAL_CLOSE,
+        rtc.DisconnectReason.CONNECTION_TIMEOUT,
+        rtc.DisconnectReason.SERVER_SHUTDOWN,
+    ],
+)
+def test_other_disconnects_do_not_report_room_closed(
+    reason: rtc.DisconnectReason.ValueType,
+) -> None:
+    results = Mock()
+    disconnect_interview(reason, results)
+    results.publish.assert_not_called()
+
+
+def test_room_closed_publish_failure_is_only_logged() -> None:
+    results = Mock()
+    results.publish.side_effect = ResultPublishError("redis down")
+    disconnect_interview(rtc.DisconnectReason.ROOM_CLOSED, results)
+    results.publish.assert_called_once()

@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
 import com.ssafy.a301.interview.dto.InterviewDtos.RoomResponse;
+import com.ssafy.a301.interview.room.InterviewRoom.GroupPresence;
 import com.ssafy.a301.interview.room.InterviewRoom.Presence;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -19,13 +20,16 @@ import java.time.OffsetDateTime;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import livekit.LivekitAgentDispatch.CreateAgentDispatchRequest;
 import livekit.LivekitEgress.EgressInfo;
 import livekit.LivekitEgress.EgressStatus;
 import livekit.LivekitEgress.ListEgressRequest;
 import livekit.LivekitEgress.ListEgressResponse;
 import livekit.LivekitEgress.TrackEgressRequest;
+import livekit.LivekitModels.DataPacket;
 import livekit.LivekitModels.ParticipantInfo;
 import livekit.LivekitModels.TrackInfo;
 import livekit.LivekitModels.TrackType;
@@ -34,6 +38,8 @@ import livekit.LivekitRoom.DeleteRoomRequest;
 import livekit.LivekitRoom.ListParticipantsRequest;
 import livekit.LivekitRoom.ListParticipantsResponse;
 import livekit.LivekitRoom.RoomParticipantIdentity;
+import livekit.LivekitRoom.SendDataRequest;
+import livekit.LivekitRoom.UpdateRoomMetadataRequest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,11 +57,20 @@ class LiveKitInterviewRoomTest {
     private static final String LIST_PARTICIPANTS = "/twirp/livekit.RoomService/ListParticipants";
     private static final String LIST_EGRESS = "/twirp/livekit.Egress/ListEgress";
     private static final String START_TRACK_EGRESS = "/twirp/livekit.Egress/StartTrackEgress";
+    private static final String CREATE_ROOM = "/twirp/livekit.RoomService/CreateRoom";
+    private static final String DELETE_ROOM = "/twirp/livekit.RoomService/DeleteRoom";
+    private static final String CREATE_DISPATCH =
+            "/twirp/livekit.AgentDispatchService/CreateDispatch";
+    // 녹화 위치는 밀리초까지만 쓴다(1794272400123)
+    private static final OffsetDateTime STARTED_AT =
+            OffsetDateTime.parse("2026-11-10T10:00:00.123456+09:00");
 
     private final Map<String, byte[]> requests = new ConcurrentHashMap<>();
     private final Map<String, Integer> statuses = new ConcurrentHashMap<>();
     private final Map<String, byte[]> bodies = new ConcurrentHashMap<>();
     private final Map<String, String> authorizations = new ConcurrentHashMap<>();
+    // 받은 요청 경로(순서대로)
+    private final List<String> calls = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private String apiUrl;
 
@@ -67,6 +82,7 @@ class LiveKitInterviewRoomTest {
                 exchange -> {
                     String path = exchange.getRequestURI().getPath();
                     requests.put(path, exchange.getRequestBody().readAllBytes());
+                    calls.add(path);
                     authorizations.put(
                             path, exchange.getRequestHeaders().getFirst("Authorization"));
                     exchange.getResponseHeaders().add("Content-Type", "application/protobuf");
@@ -123,13 +139,13 @@ class LiveKitInterviewRoomTest {
 
     @Test
     void openCreatesRecordedRoomAndDispatchesAgent() throws Exception {
-        room(apiUrl).open(55L, true, Map.of("sessionId", 55, "currentSeq", 1));
+        room(apiUrl).open(55L, true, Map.of("sessionId", 55, "currentSeq", 1), STARTED_AT);
 
         CreateRoomRequest created =
                 CreateRoomRequest.parseFrom(requests.get("/twirp/livekit.RoomService/CreateRoom"));
         assertThat(created.getName()).isEqualTo("interview-55");
         assertThat(created.getEgress().getTracks().getFilepath())
-                .isEqualTo("recordings/raw/55/{publisher_identity}-{track_type}");
+                .isEqualTo("recordings/raw/55/1794272400123/{publisher_identity}-{track_type}");
         assertThat(created.getEgress().getTracks().getS3().getBucket()).isEqualTo("bucket");
         CreateAgentDispatchRequest dispatch =
                 CreateAgentDispatchRequest.parseFrom(
@@ -147,7 +163,7 @@ class LiveKitInterviewRoomTest {
 
     @Test
     void chatRoomIsNotRecorded() throws Exception {
-        room(apiUrl).open(55L, false, Map.of());
+        room(apiUrl).open(55L, false, Map.of(), STARTED_AT);
 
         assertThat(
                         CreateRoomRequest.parseFrom(
@@ -156,18 +172,37 @@ class LiveKitInterviewRoomTest {
                 .isFalse();
     }
 
+    // 다시 시작하면 방 이름이 같다. 이전 시도의 방이 남아 있으면 그 방(이전 녹화 위치 · 에이전트)을 그대로 쓰게 되므로 먼저 지운다. 없으면(404) 그대로 만든다
+    @Test
+    void openDeletesPreviousRoomFirst() {
+        statuses.put(DELETE_ROOM, 404);
+
+        room(apiUrl).open(55L, true, Map.of(), STARTED_AT);
+
+        assertThat(calls).containsSubsequence(DELETE_ROOM, CREATE_ROOM, CREATE_DISPATCH);
+    }
+
+    @Test
+    void previousRoomThatCannotBeDeletedIsUnavailable() {
+        statuses.put(DELETE_ROOM, 500);
+
+        assertThatThrownBy(() -> room(apiUrl).open(55L, true, Map.of(), STARTED_AT))
+                .isInstanceOfSatisfying(
+                        ApiException.class,
+                        ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.ROOM_UNAVAILABLE));
+        assertThat(calls).doesNotContain(CREATE_ROOM, CREATE_DISPATCH);
+    }
+
     @Test
     void failedDispatchDeletesRoomAndIsUnavailable() throws Exception {
         statuses.put("/twirp/livekit.AgentDispatchService/CreateDispatch", 500);
 
-        assertThatThrownBy(() -> room(apiUrl).open(55L, true, Map.of()))
+        assertThatThrownBy(() -> room(apiUrl).open(55L, true, Map.of(), STARTED_AT))
                 .isInstanceOfSatisfying(
                         ApiException.class,
                         ex -> assertThat(ex.errorCode()).isEqualTo(ErrorCode.ROOM_UNAVAILABLE));
-        assertThat(
-                        DeleteRoomRequest.parseFrom(
-                                        requests.get("/twirp/livekit.RoomService/DeleteRoom"))
-                                .getRoom())
+        assertThat(calls).containsSubsequence(CREATE_ROOM, CREATE_DISPATCH, DELETE_ROOM);
+        assertThat(DeleteRoomRequest.parseFrom(requests.get(DELETE_ROOM)).getRoom())
                 .isEqualTo("interview-55");
     }
 
@@ -183,14 +218,21 @@ class LiveKitInterviewRoomTest {
 
     @Test
     void openGroupCreatesRoomWithMetadataAndGroupRecordingPath() throws Exception {
-        room(apiUrl).openGroup(7L, true, Map.of("kind", "GROUP"), "{\"turnVersion\":1}");
+        room(apiUrl)
+                .openGroup(
+                        7L,
+                        true,
+                        Map.of("kind", "GROUP"),
+                        "{\"turnVersion\":1}",
+                        OffsetDateTime.parse("2026-11-04T14:00:00.123+09:00"));
 
         CreateRoomRequest created =
                 CreateRoomRequest.parseFrom(requests.get("/twirp/livekit.RoomService/CreateRoom"));
         assertThat(created.getName()).isEqualTo("group-7");
         assertThat(created.getMetadata()).isEqualTo("{\"turnVersion\":1}");
         assertThat(created.getEgress().getTracks().getFilepath())
-                .isEqualTo("recordings/raw/group-7/{publisher_identity}-{track_type}");
+                .isEqualTo(
+                        "recordings/raw/group-7/1793768400123/{publisher_identity}-{track_type}");
         CreateAgentDispatchRequest dispatch =
                 CreateAgentDispatchRequest.parseFrom(
                         requests.get("/twirp/livekit.AgentDispatchService/CreateDispatch"));
@@ -208,7 +250,10 @@ class LiveKitInterviewRoomTest {
     void failedGroupDispatchDeletesGroupRoom() throws Exception {
         statuses.put("/twirp/livekit.AgentDispatchService/CreateDispatch", 500);
 
-        assertThatThrownBy(() -> room(apiUrl).openGroup(7L, false, Map.of(), "{}"))
+        LiveKitInterviewRoom room = room(apiUrl);
+        Map<String, Object> assignment = Map.of();
+        OffsetDateTime now = OffsetDateTime.now();
+        assertThatThrownBy(() -> room.openGroup(7L, false, assignment, "{}", now))
                 .isInstanceOf(ApiException.class);
         assertThat(
                         DeleteRoomRequest.parseFrom(
@@ -270,8 +315,27 @@ class LiveKitInterviewRoomTest {
         assertThat(room(apiUrl).presence(55L)).isEqualTo(new Presence(false, null));
 
         statuses.put(LIST_PARTICIPANTS, 500);
-        assertThatThrownBy(() -> room(apiUrl).presence(55L))
-                .isInstanceOf(UncheckedIOException.class);
+        LiveKitInterviewRoom room = room(apiUrl);
+        assertThatThrownBy(() -> room.presence(55L)).isInstanceOf(UncheckedIOException.class);
+    }
+
+    // 기준: docs/그룹면접-설계.md 6.9(면접관과 들어와 있는 지원자의 면접 id를 ListParticipants로 본다)
+    @Test
+    void groupPresenceReadsInterviewerAndCandidateSessions() throws Exception {
+        bodies.put(
+                LIST_PARTICIPANTS,
+                participants(
+                        ParticipantInfo.newBuilder().setIdentity("interviewer").build(),
+                        ParticipantInfo.newBuilder().setIdentity("candidate-55").build(),
+                        ParticipantInfo.newBuilder().setIdentity("EG_recorder").build()));
+
+        assertThat(room(apiUrl).groupPresence(7L)).contains(new GroupPresence(true, Set.of(55L)));
+        assertThat(ListParticipantsRequest.parseFrom(requests.get(LIST_PARTICIPANTS)).getRoom())
+                .isEqualTo("group-7");
+
+        statuses.put(LIST_PARTICIPANTS, 500);
+        LiveKitInterviewRoom room = room(apiUrl);
+        assertThatThrownBy(() -> room.groupPresence(7L)).isInstanceOf(UncheckedIOException.class);
     }
 
     // 기준: BE 파트 요청 2(녹화가 진행 중이 아닌 트랙만 같은 S3 설정 · 파일 이름 규칙으로 다시 요청한다)
@@ -292,7 +356,7 @@ class LiveKitInterviewRoomTest {
                         egress("TR_IA", EgressStatus.EGRESS_STARTING),
                         egress("TR_CA", EgressStatus.EGRESS_FAILED)));
 
-        room(apiUrl).ensureTrackRecording(55L);
+        room(apiUrl).ensureTrackRecording(55L, STARTED_AT);
 
         ListEgressRequest list = ListEgressRequest.parseFrom(requests.get(LIST_EGRESS));
         assertThat(list.getRoomName()).isEqualTo("interview-55");
@@ -301,13 +365,40 @@ class LiveKitInterviewRoomTest {
         assertThat(restart.getRoomName()).isEqualTo("interview-55");
         assertThat(restart.getTrackId()).isEqualTo("TR_CA");
         assertThat(restart.getFile().getFilepath())
-                .isEqualTo("recordings/raw/55/candidate-audio-TR_CA-retry");
+                .isEqualTo("recordings/raw/55/1794272400123/candidate-audio-TR_CA-retry");
         assertThat(restart.getFile().getDisableManifest()).isTrue();
         assertThat(restart.getFile().getS3().getBucket()).isEqualTo("bucket");
         JsonNode video =
                 claims(authorizations.get(START_TRACK_EGRESS).replaceFirst("^Bearer ", ""))
                         .path("video");
         assertThat(video.path("roomRecord").asBoolean()).isTrue();
+    }
+
+    @Test
+    void groupRecordingRestartsMissingTrackInGroupPrefix() throws Exception {
+        bodies.put(
+                LIST_PARTICIPANTS,
+                participants(
+                        participant("candidate-55", track("TR_CV", TrackType.VIDEO)),
+                        participant("candidate-56", track("TR_CA", TrackType.AUDIO)),
+                        participant("candidate-99", track("TR_OTHER", TrackType.AUDIO)),
+                        participant("interviewer", track("TR_IA", TrackType.AUDIO))));
+        bodies.put(
+                LIST_EGRESS,
+                egresses(
+                        egress("TR_CV", EgressStatus.EGRESS_ACTIVE),
+                        egress("TR_IA", EgressStatus.EGRESS_STARTING)));
+
+        room(apiUrl).ensureGroupTrackRecording(7L, List.of(55L, 56L), STARTED_AT);
+
+        ListEgressRequest list = ListEgressRequest.parseFrom(requests.get(LIST_EGRESS));
+        assertThat(list.getRoomName()).isEqualTo("group-7");
+        assertThat(calls).containsExactly(LIST_PARTICIPANTS, LIST_EGRESS, START_TRACK_EGRESS);
+        TrackEgressRequest restart = TrackEgressRequest.parseFrom(requests.get(START_TRACK_EGRESS));
+        assertThat(restart.getRoomName()).isEqualTo("group-7");
+        assertThat(restart.getTrackId()).isEqualTo("TR_CA");
+        assertThat(restart.getFile().getFilepath())
+                .isEqualTo("recordings/raw/group-7/1794272400123/candidate-56-audio-TR_CA-retry");
     }
 
     @Test
@@ -318,7 +409,7 @@ class LiveKitInterviewRoomTest {
                 participants(participant("candidate", track("TR_CV", TrackType.VIDEO))));
         bodies.put(LIST_EGRESS, egresses(egress("TR_CV", EgressStatus.EGRESS_ACTIVE)));
 
-        room(apiUrl).ensureTrackRecording(55L);
+        room(apiUrl).ensureTrackRecording(55L, STARTED_AT);
 
         assertThat(requests).containsKey(LIST_EGRESS).doesNotContainKey(START_TRACK_EGRESS);
     }
@@ -326,7 +417,8 @@ class LiveKitInterviewRoomTest {
     @Test
     void ensureTrackRecordingOnlyLogsFailures() {
         statuses.put(LIST_PARTICIPANTS, 500);
-        assertThatCode(() -> room(apiUrl).ensureTrackRecording(55L)).doesNotThrowAnyException();
+        assertThatCode(() -> room(apiUrl).ensureTrackRecording(55L, STARTED_AT))
+                .doesNotThrowAnyException();
         assertThat(requests).doesNotContainKey(START_TRACK_EGRESS);
 
         statuses.remove(LIST_PARTICIPANTS);
@@ -334,17 +426,18 @@ class LiveKitInterviewRoomTest {
                 LIST_PARTICIPANTS,
                 participants(participant("interviewer", track("TR_IA", TrackType.AUDIO))));
         statuses.put(START_TRACK_EGRESS, 500);
-        assertThatCode(() -> room(apiUrl).ensureTrackRecording(55L)).doesNotThrowAnyException();
+        assertThatCode(() -> room(apiUrl).ensureTrackRecording(55L, STARTED_AT))
+                .doesNotThrowAnyException();
         assertThat(requests).containsKey(START_TRACK_EGRESS);
     }
 
     @Test
     void closeIgnoresFailures() {
         statuses.put("/twirp/livekit.RoomService/DeleteRoom", 500);
-        room(apiUrl).close(55L);
+        assertThatCode(() -> room(apiUrl).close(55L)).doesNotThrowAnyException();
 
         server.stop(0);
-        room(apiUrl).close(55L);
+        assertThatCode(() -> room(apiUrl).close(55L)).doesNotThrowAnyException();
     }
 
     @Test
@@ -366,6 +459,40 @@ class LiveKitInterviewRoomTest {
     }
 
     @Test
+    void groupInfoAndAnswerGoToGroupRoomAndIgnoreFailures() throws Exception {
+        String metadataPath = "/twirp/livekit.RoomService/UpdateRoomMetadata";
+        String dataPath = "/twirp/livekit.RoomService/SendData";
+        assertThat(room(apiUrl).updateGroupInfo(7L, "{\"turnVersion\":2}")).isTrue();
+        assertThat(room(apiUrl).sendGroupAnswer(7L, "{\"seq\":1}")).isTrue();
+
+        UpdateRoomMetadataRequest metadata =
+                UpdateRoomMetadataRequest.parseFrom(requests.get(metadataPath));
+        assertThat(metadata.getRoom()).isEqualTo("group-7");
+        assertThat(metadata.getMetadata()).isEqualTo("{\"turnVersion\":2}");
+        // 채팅 답변은 에이전트에게만 group.answer 주제로 보낸다
+        SendDataRequest data = SendDataRequest.parseFrom(requests.get(dataPath));
+        assertThat(data.getRoom()).isEqualTo("group-7");
+        assertThat(data.getData().toStringUtf8()).isEqualTo("{\"seq\":1}");
+        assertThat(data.getDestinationIdentitiesList()).containsExactly("interviewer");
+        assertThat(data.getTopic()).isEqualTo("group.answer");
+        assertThat(data.getKind()).isEqualTo(DataPacket.Kind.RELIABLE);
+        JsonNode grant =
+                claims(authorizations.get(metadataPath).substring("Bearer ".length()))
+                        .path("video");
+        assertThat(grant.path("roomAdmin").asBoolean()).isTrue();
+        assertThat(grant.path("room").asString()).isEqualTo("group-7");
+
+        // 서버 오류 · 연결 실패도 던지지 않고 실패만 알린다(업무는 이미 커밋했고 마감 처리기가 다시 보낸다)
+        statuses.put(metadataPath, 500);
+        statuses.put(dataPath, 500);
+        assertThat(room(apiUrl).updateGroupInfo(7L, "{}")).isFalse();
+        assertThat(room(apiUrl).sendGroupAnswer(7L, "{}")).isFalse();
+        server.stop(0);
+        assertThat(room(apiUrl).updateGroupInfo(7L, "{}")).isFalse();
+        assertThat(room(apiUrl).sendGroupAnswer(7L, "{}")).isFalse();
+    }
+
+    @Test
     void missingSettingsMakeRoomUnavailable() {
         LiveKitInterviewRoom unset =
                 new LiveKitInterviewRoom(
@@ -381,10 +508,14 @@ class LiveKitInterviewRoomTest {
                         "r");
 
         assertThatThrownBy(() -> unset.issueAccess(55L, true)).isInstanceOf(ApiException.class);
-        assertThatThrownBy(() -> unset.open(55L, true, Map.of())).isInstanceOf(ApiException.class);
+        assertThatThrownBy(() -> unset.open(55L, true, Map.of(), STARTED_AT))
+                .isInstanceOf(ApiException.class);
         unset.close(55L);
         // 녹화 확인은 면접을 막지 않으므로 설정이 없으면 아무것도 하지 않는다
-        assertThatCode(() -> unset.ensureTrackRecording(55L)).doesNotThrowAnyException();
+        assertThatCode(() -> unset.ensureTrackRecording(55L, STARTED_AT))
+                .doesNotThrowAnyException();
+        // 참가자 맞추기도 보낼 곳이 없으면 하지 않는다
+        assertThat(unset.groupPresence(7L)).isEmpty();
     }
 
     @Test

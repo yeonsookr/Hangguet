@@ -1,11 +1,16 @@
 package com.ssafy.a301.interview.service;
 
 import com.ssafy.a301.application.domain.Application;
+import com.ssafy.a301.application.domain.ApplicationClaim;
+import com.ssafy.a301.application.repository.ApplicationClaimRepository;
 import com.ssafy.a301.application.repository.ApplicationRepository;
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
+import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.company.service.CompanyCardFinder;
+import com.ssafy.a301.group.repository.InterviewGroupRepository;
 import com.ssafy.a301.group.service.GroupEndService;
+import com.ssafy.a301.group.service.GroupTurnService;
 import com.ssafy.a301.interview.domain.AiJob;
 import com.ssafy.a301.interview.domain.InterviewMode;
 import com.ssafy.a301.interview.domain.InterviewPlan;
@@ -19,6 +24,7 @@ import com.ssafy.a301.interview.domain.SessionStatus;
 import com.ssafy.a301.interview.dto.InterviewDtos.QuestionResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.RoomResponse;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionCreateRequest;
+import com.ssafy.a301.interview.dto.InterviewDtos.SessionGroup;
 import com.ssafy.a301.interview.dto.InterviewDtos.SessionResponse;
 import com.ssafy.a301.interview.mapper.InterviewMapper;
 import com.ssafy.a301.interview.repository.AnswerRepository;
@@ -29,6 +35,7 @@ import com.ssafy.a301.interview.room.InterviewRoom;
 import com.ssafy.a301.user.repository.UserRepository;
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -41,7 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 5.1~5.5 면접 만들기부터 시작까지(그룹 면접 참가자의 면접 만들기 포함), 5.8·5.9 끝내기·결과 재생성. 회원은 토큰의 회원 id로만 찾고, 없거나 남의 면접은
  * 404다. 플랜 생성 상태(Redis)는 작업이 큐로 나가기 전, 트랜잭션 안에서 기록한다. 커밋 뒤에 쓰면 작업자가 먼저 PLAN을 꺼내 GENERATING이 아니라며 버릴
- * 수 있다(BE 설계 5.1).
+ * 수 있다(BE 설계 5.1). 질문 보관함으로 바로 준비한 READY는 기다릴 작업이 없어 커밋 뒤에 기록한다.
  */
 @Service
 public class InterviewSessionService {
@@ -61,6 +68,11 @@ public class InterviewSessionService {
     private final InterviewCapacity capacity;
     private final SessionEnder ender;
     private final GroupEndService groupEnds;
+    private final GroupTurnService groupTurns;
+    private final InterviewGroupRepository groups;
+    private final ApplicationClaimRepository applicationClaims;
+    private final QuestionPoolAssigner pools;
+    private final QuestionPoolDiscarder discarder;
 
     public InterviewSessionService(
             InterviewSessionRepository sessions,
@@ -76,7 +88,12 @@ public class InterviewSessionService {
             CompanyCardFinder companyCards,
             InterviewCapacity capacity,
             SessionEnder ender,
-            GroupEndService groupEnds) {
+            GroupEndService groupEnds,
+            GroupTurnService groupTurns,
+            InterviewGroupRepository groups,
+            ApplicationClaimRepository applicationClaims,
+            QuestionPoolAssigner pools,
+            QuestionPoolDiscarder discarder) {
         this.sessions = sessions;
         this.questions = questions;
         this.answers = answers;
@@ -91,6 +108,11 @@ public class InterviewSessionService {
         this.capacity = capacity;
         this.ender = ender;
         this.groupEnds = groupEnds;
+        this.groupTurns = groupTurns;
+        this.groups = groups;
+        this.applicationClaims = applicationClaims;
+        this.pools = pools;
+        this.discarder = discarder;
     }
 
     /**
@@ -98,7 +120,7 @@ public class InterviewSessionService {
      * 생성(5.3 다시 만들기 포함)에 같은 카드를 쓴다(AI 명세 8장).
      */
     public SessionResponse create(long userId, SessionCreateRequest request) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         return transactions.execute(
                 status -> {
                     Application application =
@@ -118,9 +140,8 @@ public class InterviewSessionService {
                                                     .orElse(null),
                                             request.persona(),
                                             request.mode()));
-                    startPlan(session.getId(), now);
                     return InterviewMapper.toSessionResponse(
-                            session, SessionRuntime.generating(), null, 0, now, null);
+                            session, prepare(session, now), null, 0, now, null);
                 });
     }
 
@@ -148,7 +169,7 @@ public class InterviewSessionService {
                                 persona,
                                 mode,
                                 groupId));
-        startPlan(session.getId(), now);
+        startPlan(session, now);
         return session;
     }
 
@@ -157,7 +178,7 @@ public class InterviewSessionService {
      * 결과를 저장했으면 그대로 둔다.
      */
     public SessionResponse get(long userId, long sessionId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         InterviewSession session =
                 sessions.findWithApplication(sessionId, userId)
                         .orElseThrow(() -> new ApiException(ErrorCode.SESSION_NOT_FOUND));
@@ -169,7 +190,7 @@ public class InterviewSessionService {
 
     /** 5.3. 플랜 생성이 실패했을 때만 다시 만든다. */
     public SessionResponse retryPlan(long userId, long sessionId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         return transactions.execute(
                 status -> {
                     InterviewSession session = lock(userId, sessionId);
@@ -177,9 +198,8 @@ public class InterviewSessionService {
                             != PlanStatus.FAILED) {
                         throw new ApiException(ErrorCode.PLAN_NOT_FAILED);
                     }
-                    startPlan(sessionId, now);
-                    return InterviewMapper.toSessionResponse(
-                            session, SessionRuntime.generating(), null, 0, now, null);
+                    return InterviewMapper.toGroupSessionResponse(
+                            session, prepare(session, now), null, 0, now, groupOf(session));
                 });
     }
 
@@ -189,7 +209,8 @@ public class InterviewSessionService {
      * 상태를 그대로 두고 503을 준다. 커밋하지 못하면 연 방을 지운다.
      */
     public SessionResponse start(long userId, long sessionId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        // 녹화 원본 위치는 시작 시각의 밀리초다(BE 설계 5.6). DB에 저장하며 마이크로초로 반올림돼도 밀리초가 바뀌지 않게 미리 자른다
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE).truncatedTo(ChronoUnit.MILLIS);
         return transactions.execute(
                 status -> {
                     InterviewSession session = lock(userId, sessionId);
@@ -214,7 +235,11 @@ public class InterviewSessionService {
                         capacity.reserveVideo(now);
                     }
                     session.start(now);
-                    rooms.open(sessionId, session.isVideo(), assignment(session, plan));
+                    rooms.open(
+                            sessionId,
+                            session.isVideo(),
+                            assignment(session, plan),
+                            session.getStartedAt());
                     closeRoomOnRollback(sessionId);
                     return InterviewMapper.toSessionResponse(
                             session,
@@ -239,6 +264,7 @@ public class InterviewSessionService {
             throw new ApiException(ErrorCode.INVALID_SESSION_STATE);
         }
         if (session.isGroup()) {
+            groupTurns.requireRejoinable(sessionId);
             return rooms.issueGroupAccess(session.getGroupId(), sessionId, session.isVideo());
         }
         return rooms.issueAccess(sessionId, session.isVideo());
@@ -255,14 +281,19 @@ public class InterviewSessionService {
                 "questions",
                 plan.getQuestions().stream()
                         .sorted(Comparator.comparingInt(PlanQuestion::seq))
-                        .map(
-                                question ->
-                                        Map.of(
-                                                "seq", question.seq(),
-                                                "content", question.content(),
-                                                "criteria", question.criteria()))
+                        .map(InterviewSessionService::assignedQuestion)
                         .toList());
         return assignment;
+    }
+
+    // 연결 회사 항목은 꼬리질문 생성의 입력이다. 연결하지 않은 질문은 null(AI 명세 6.1)
+    private static Map<String, Object> assignedQuestion(PlanQuestion question) {
+        Map<String, Object> assigned = new LinkedHashMap<>();
+        assigned.put("seq", question.seq());
+        assigned.put("content", question.content());
+        assigned.put("criteria", question.criteria());
+        assigned.put("companyItem", question.companyItem());
+        return assigned;
     }
 
     // 면접방을 연 뒤 커밋하지 못하면(롤백) 방을 지운다. 에이전트·녹화가 혼자 남지 않게 한다
@@ -280,7 +311,7 @@ public class InterviewSessionService {
 
     /**
      * 5.5. 답하지 않은 마지막 질문을 준다. 다음 질문을 만드는 중이면 비어 있다(202). 5개에 모두 답했으면 더 낼 질문이 없으므로 409이며, 화면은
-     * 끝내기(5.8)를 부른다.
+     * 끝내기(5.8)를 부른다. 그룹 면접은 답하지 않았고 마감되지 않은 마지막 질문이고, 내 질문을 모두 마쳤으면 409다(API 명세 10.10).
      */
     public Optional<QuestionResponse> currentQuestion(long userId, long sessionId) {
         InterviewSession session =
@@ -288,6 +319,9 @@ public class InterviewSessionService {
                         .orElseThrow(() -> new ApiException(ErrorCode.SESSION_NOT_FOUND));
         if (session.getStatus() != SessionStatus.IN_PROGRESS) {
             throw new ApiException(ErrorCode.INVALID_SESSION_STATE);
+        }
+        if (session.isGroup()) {
+            return groupTurns.currentQuestion(sessionId).map(InterviewMapper::toQuestionResponse);
         }
         Optional<InterviewQuestion> last = questions.findFirstBySessionIdOrderBySeqDesc(sessionId);
         if (last.isPresent() && !answers.existsByQuestionId(last.get().getId())) {
@@ -310,9 +344,9 @@ public class InterviewSessionService {
                         .orElseThrow(() -> new ApiException(ErrorCode.SESSION_NOT_FOUND));
         // 그룹 세션은 내 면접만 끝내고 나머지는 계속한다(API 명세 10.10, 잠금 순서: 그룹 → 면접)
         if (found.isGroup()) {
-            return groupEnds.endByUser(userId, found.getGroupId(), sessionId, gazeRatio);
+            return groupEnds.endByUser(found.getGroupId(), sessionId, gazeRatio);
         }
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         SessionResponse response =
                 transactions.execute(
                         status -> ender.end(lock(userId, sessionId), now, gazeRatio, null, true));
@@ -323,19 +357,19 @@ public class InterviewSessionService {
 
     /** 5.9. 결과 생성이 실패한 면접만 다시 만든다. */
     public SessionResponse retryAnalysis(long userId, long sessionId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         return transactions.execute(
                 status -> {
                     InterviewSession session = lock(userId, sessionId);
                     session.retryAnalysis();
                     startAnalysis(sessionId, now);
-                    return InterviewMapper.toSessionResponse(
+                    return InterviewMapper.toGroupSessionResponse(
                             session,
                             runtimes.current(sessionId, now.toInstant()),
                             null,
                             answers.countByQuestionSessionId(sessionId),
                             now,
-                            null);
+                            groupOf(session));
                 });
     }
 
@@ -344,10 +378,40 @@ public class InterviewSessionService {
                 .orElseThrow(() -> new ApiException(ErrorCode.SESSION_NOT_FOUND));
     }
 
-    // 트랜잭션 안에서 부른다. 상태를 먼저 기록하고 작업을 Outbox에 넣는다
-    private void startPlan(long sessionId, OffsetDateTime now) {
-        runtimes.startPlan(sessionId, now.toInstant());
-        aiJobs.enqueue(AiJob.plan(sessionId));
+    // 5.1 · 5.3. 개인 면접은 회사 정보가 바뀐 보관함 질문을 버린 뒤, 사용하지 않은 질문이 5개 이상이면 바로 배정해 플랜을 저장하고
+    // AI 작업을 요청하지 않는다(AI 명세 2장). 그 밖에는 질문 생성을 시작한다
+    private SessionRuntime prepare(InterviewSession session, OffsetDateTime now) {
+        if (!session.isGroup()) {
+            discarder.discardOutdated(session, now.toLocalDate());
+            Optional<InterviewPlan> assigned =
+                    pools.assign(
+                            session,
+                            applicationClaims
+                                    .findByApplicationIdOrderById(session.getApplication().getId())
+                                    .stream()
+                                    .map(ApplicationClaim::toPlanClaim)
+                                    .toList());
+            if (assigned.isPresent()) {
+                plans.save(assigned.get());
+                runtimes.markPlanReadyAfterCommit(session.getId());
+                return SessionRuntime.ready();
+            }
+        }
+        startPlan(session, now);
+        return SessionRuntime.generating();
+    }
+
+    // 트랜잭션 안에서 부른다. 상태를 먼저 기록하고 작업을 Outbox에 넣는다.
+    // 개인 면접은 지원서 주장이 있으면 질문 생성, 없으면 주장 추출을 요청한다. 주장을 저장하면 결과 처리가 이 면접의 질문 생성을 요청한다(AI 명세 2장).
+    // 5.3은 지원서를 잠그지 않으므로 상태를 먼저 기록해야, 주장 저장과 겹쳐도 주장 저장이 이 면접을 주장을 기다리는 면접으로 찾는다
+    private void startPlan(InterviewSession session, OffsetDateTime now) {
+        runtimes.startPlan(session.getId(), now.toInstant());
+        long applicationId = session.getApplication().getId();
+        if (session.isGroup() || applicationClaims.existsByApplicationId(applicationId)) {
+            aiJobs.enqueue(AiJob.plan(session.getId()));
+            return;
+        }
+        aiJobs.enqueue(AiJob.extractClaims(applicationId));
     }
 
     // 트랜잭션 안에서 부른다. 작업을 Outbox에 넣고 그 jobId와 함께 상태를 기록한다(작업은 커밋 뒤에 보내므로 결과가 먼저 오지 않는다)
@@ -378,12 +442,22 @@ public class InterviewSessionService {
                 questions.findFirstBySessionIdOrderBySeqDesc(session.getId()).orElse(null);
         InterviewQuestion current =
                 last != null && !answers.existsByQuestionId(last.getId()) ? last : null;
-        return InterviewMapper.toSessionResponse(
+        return InterviewMapper.toGroupSessionResponse(
                 session,
                 runtime,
                 current,
                 answers.countByQuestionSessionId(session.getId()),
                 now,
-                null);
+                groupOf(session));
+    }
+
+    // 그룹 면접이면 그룹 id와 지금 그룹 상태(API 명세 10.10). 개인 면접은 null
+    private SessionGroup groupOf(InterviewSession session) {
+        if (!session.isGroup()) {
+            return null;
+        }
+        return groups.findById(session.getGroupId())
+                .map(group -> new SessionGroup(group.getId(), group.getStatus()))
+                .orElseThrow(() -> new IllegalStateException("그룹이 없다: " + session.getGroupId()));
     }
 }

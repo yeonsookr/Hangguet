@@ -11,8 +11,10 @@ from redis import TimeoutError as RedisTimeoutError
 
 from app.common.results import (
     AGENT_RESULT_TYPES,
+    APPLICATION_RESULT_TYPES,
     BACKOFF_SECONDS,
     FAILED_RESULT_TYPES,
+    GROUP_RESULT_QUEUE_KEY,
     KST,
     RESULT_QUEUE_KEY,
     FailureReason,
@@ -144,8 +146,9 @@ def test_assignment_rejected_is_agent_result_with_reason() -> None:
 def test_assignment_rejected_rejects_reason_outside_list(fields: dict[str, Any]) -> None:
     redis = FakeRedis()
 
+    publisher = make(redis)
     with pytest.raises(ValueError, match="reason"):
-        make(redis).publish(ResultType.ASSIGNMENT_REJECTED, 55, fields)
+        publisher.publish(ResultType.ASSIGNMENT_REJECTED, 55, fields)
 
     assert redis.calls == 0
 
@@ -190,8 +193,9 @@ def test_raises_after_every_retry_fails() -> None:
     redis = FakeRedis(failures)
     sleeps: list[float] = []
 
+    publisher = make(redis, sleeps)
     with pytest.raises(ResultPublishError, match="plan.progress"):
-        make(redis, sleeps).publish_job_result(PLAN, ResultType.PLAN_PROGRESS, {"progress": 50})
+        publisher.publish_job_result(PLAN, ResultType.PLAN_PROGRESS, {"progress": 50})
 
     assert redis.calls == len(BACKOFF_SECONDS) + 1
     assert sleeps == list(BACKOFF_SECONDS)
@@ -209,22 +213,26 @@ def test_retried_message_is_identical() -> None:
     assert pushed(redis)[0]["occurredAt"] == "2026-10-22T14:03:12.987+09:00"
 
 
-@pytest.mark.parametrize("key", ["type", "sessionId", "jobId", "occurredAt"])
+@pytest.mark.parametrize("key", ["type", "sessionId", "applicationId", "jobId", "occurredAt"])
 def test_fields_cannot_override_common_fields(key: str) -> None:
     redis = FakeRedis()
 
+    publisher = make(redis)
     with pytest.raises(ValueError, match=key):
-        make(redis).publish_job_result(PLAN, ResultType.PLAN_PROGRESS, {key: "x"})
+        publisher.publish_job_result(PLAN, ResultType.PLAN_PROGRESS, {key: "x"})
 
     assert redis.calls == 0
 
 
-@pytest.mark.parametrize("result_type", sorted(set(ResultType) - AGENT_RESULT_TYPES))
+@pytest.mark.parametrize(
+    "result_type", sorted(set(ResultType) - AGENT_RESULT_TYPES - APPLICATION_RESULT_TYPES)
+)
 def test_job_result_types_require_job_id(result_type: ResultType) -> None:
     redis = FakeRedis()
 
+    publisher = make(redis)
     with pytest.raises(ValueError, match="jobId"):
-        make(redis).publish(result_type, 55, {})
+        publisher.publish(result_type, 55, {})
 
     assert redis.calls == 0
 
@@ -233,8 +241,9 @@ def test_job_result_types_require_job_id(result_type: ResultType) -> None:
 def test_agent_result_types_reject_job_id(result_type: ResultType) -> None:
     redis = FakeRedis()
 
+    publisher = make(redis)
     with pytest.raises(ValueError, match="jobId"):
-        make(redis).publish(result_type, 55, {"seq": 1}, job_id=JOB_ID)
+        publisher.publish(result_type, 55, {"seq": 1}, job_id=JOB_ID)
 
     assert redis.calls == 0
 
@@ -243,18 +252,22 @@ def test_non_finite_number_is_rejected_before_push() -> None:
     """NaN은 JSON 표준이 아니어서 BE가 해석하지 못한다."""
     redis = FakeRedis()
 
+    publisher = make(redis)
+    fields = {"progress": float("nan")}
     with pytest.raises(ValueError):
-        make(redis).publish_job_result(PLAN, ResultType.PLAN_PROGRESS, {"progress": float("nan")})
+        publisher.publish_job_result(PLAN, ResultType.PLAN_PROGRESS, fields)
 
     assert redis.calls == 0
 
 
 def test_result_type_values_match_spec() -> None:
-    """AI 명세 1.4 표의 type 이름과 같다."""
+    """AI 명세 1.4 표와 6.7(그룹 면접에서 새로 생긴 종류)의 type 이름과 같다."""
     assert {t.value for t in ResultType} == {
         "plan.progress",
         "plan.completed",
         "plan.failed",
+        "claims.extracted",
+        "claims.extractFailed",
         "answer.scored",
         "evaluation.progress",
         "evaluation.completed",
@@ -264,6 +277,9 @@ def test_result_type_values_match_spec() -> None:
         "question.started",
         "answer.completed",
         "assignment.rejected",
+        "room.closed",
+        "question.spoken",
+        "followup.decided",
     }
 
 
@@ -271,6 +287,7 @@ def test_failed_result_types_match_spec() -> None:
     """AI 명세 1.4 표에서 내용이 reason인 종류다."""
     assert {t.value for t in FAILED_RESULT_TYPES} == {
         "plan.failed",
+        "claims.extractFailed",
         "evaluation.failed",
         "recording.mergeFailed",
         "assignment.rejected",
@@ -286,7 +303,9 @@ def test_failed_result_accepts_listed_reason(reason: FailureReason) -> None:
     assert pushed(redis)[0]["reason"] == reason.value
 
 
-@pytest.mark.parametrize("result_type", sorted(FAILED_RESULT_TYPES - AGENT_RESULT_TYPES))
+@pytest.mark.parametrize(
+    "result_type", sorted(FAILED_RESULT_TYPES - AGENT_RESULT_TYPES - APPLICATION_RESULT_TYPES)
+)
 @pytest.mark.parametrize(
     "fields",
     [{}, {"reason": "자소서 분석 실패"}, {"reason": None}, {"reason": ["GMS_UNAVAILABLE"]}],
@@ -297,8 +316,63 @@ def test_failed_result_rejects_reason_outside_list(
     """BE가 reason 값으로 처리를 나누므로 목록에 없는 값은 결과 큐에 추가하기 전에 거부한다."""
     redis = FakeRedis()
 
+    publisher = make(redis)
     with pytest.raises(ValueError, match="reason"):
-        make(redis).publish_job_result(PLAN, result_type, fields)
+        publisher.publish_job_result(PLAN, result_type, fields)
+
+    assert redis.calls == 0
+
+
+def test_application_result_carries_application_id_instead_of_session_id() -> None:
+    """주장 추출은 지원서 단위 작업이므로 결과에 applicationId를 담는다(AI 명세 1.3)."""
+    redis = FakeRedis()
+
+    make(redis).publish_application_result(
+        ResultType.CLAIMS_EXTRACTED, 7, {"claims": []}, job_id=JOB_ID
+    )
+
+    assert pushed(redis) == [
+        {
+            "type": "claims.extracted",
+            "applicationId": 7,
+            "jobId": JOB_ID,
+            "claims": [],
+            "occurredAt": "2026-10-22T14:03:12.987+09:00",
+        }
+    ]
+
+
+@pytest.mark.parametrize("result_type", sorted(APPLICATION_RESULT_TYPES))
+def test_application_result_type_rejects_session_id(result_type: ResultType) -> None:
+    """BE가 지원서 단위 결과를 sessionId로 해석하지 않도록 결과 큐에 추가하기 전에 거부한다."""
+    redis = FakeRedis()
+
+    publisher = make(redis)
+    with pytest.raises(ValueError, match="applicationId"):
+        publisher.publish_job_result(PLAN, result_type, {"reason": "GMS_UNAVAILABLE"})
+
+    assert redis.calls == 0
+
+
+def test_session_result_type_rejects_application_id() -> None:
+    redis = FakeRedis()
+
+    publisher = make(redis)
+    with pytest.raises(ValueError, match="sessionId"):
+        publisher.publish_application_result(ResultType.PLAN_FAILED, 7, {}, job_id=JOB_ID)
+
+    assert redis.calls == 0
+
+
+@pytest.mark.parametrize("fields", [{}, {"reason": "주장 추출 실패"}])
+def test_application_failed_result_rejects_reason_outside_list(fields: dict[str, Any]) -> None:
+    redis = FakeRedis()
+
+    publisher = make(redis)
+    with pytest.raises(ValueError, match="reason"):
+        publisher.publish_application_result(
+            ResultType.CLAIMS_EXTRACT_FAILED, 7, fields, job_id=JOB_ID
+        )
 
     assert redis.calls == 0
 
@@ -322,3 +396,43 @@ def test_failure_reasons_match_spec_table() -> None:
         "INVALID_ASSIGNMENT",
     ]
     assert all(value == reason.name for value, reason in zip(values, FailureReason, strict=True))
+
+
+# 기준: AI 명세 1.4 · 6.7(그룹 면접의 면접 에이전트 결과는 ai:results:group으로 보낸다)
+def test_group_publisher_pushes_to_group_queue() -> None:
+    redis = FakeRedis()
+
+    publisher = ResultPublisher(cast(Redis, redis), queue=GROUP_RESULT_QUEUE_KEY, clock=lambda: NOW)
+    publisher.publish(ResultType.QUESTION_SPOKEN, 55, {"seq": 6})
+
+    assert RESULT_QUEUE_KEY not in redis.lists
+    assert [json.loads(raw)["type"] for raw in redis.lists[GROUP_RESULT_QUEUE_KEY]] == [
+        "question.spoken"
+    ]
+
+
+# 기준: AI 명세 6.7(그룹 배정 거절은 sessionId 없이 groupId를 담는다)
+def test_group_rejection_has_group_id_instead_of_session_id() -> None:
+    redis = FakeRedis()
+
+    make(redis).publish_group_rejection(12, {"reason": "INVALID_ASSIGNMENT"})
+
+    assert pushed(redis) == [
+        {
+            "type": "assignment.rejected",
+            "groupId": 12,
+            "reason": "INVALID_ASSIGNMENT",
+            "occurredAt": "2026-10-22T14:03:12.987+09:00",
+        }
+    ]
+
+
+def test_group_rejection_needs_reason() -> None:
+    redis = FakeRedis()
+
+    publisher = make(redis)
+
+    with pytest.raises(ValueError, match="reason"):
+        publisher.publish_group_rejection(12, {})
+
+    assert redis.calls == 0

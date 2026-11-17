@@ -8,13 +8,15 @@
 |---|---|---|
 | `company_news_daily` | 매일 13:00 (KST) | 회사 목록 → [회사별] 기사 수집 → [회사별] 최근 이슈만 갱신 → 확인 화면 데이터 갱신·카드 올리기 |
 | `company_cards_full` | 화면에서 ▶ 버튼 | 회사 목록 → [회사별] 기사 수집 → [회사별] 카드 전체 생성 → 확인 화면 데이터 갱신·카드 올리기 |
+| `company_cards_classify` | 화면에서 ▶ 버튼 | 저장된 카드에서 분류값이 없는 항목만 채움 → 확인 화면 데이터 갱신·카드 올리기 |
 
 - 회사 목록은 실행할 때마다 `pipeline/companies.json`을 읽는다. 회사를 추가해도 DAG를 고치지 않는다
 - 카드가 없는 회사는 `company_news_daily`에서도 카드 전체를 만든다
 - 카드 전체 생성은 프롬프트를 바꿨을 때, 새 사업보고서가 나왔을 때 쓴다. 사업보고서는 DART 접수번호가 바뀌었을 때만 다시 받는다
+- 분류값 채우기는 분류값을 추가하기 전에 만든 카드와 분류에 실패한 항목에 사용한다. 항목 문장은 다시 추출하지 않는다([카드 형식](../pipeline/README.md#카드-형식))
 - 실패하면 5분 뒤 2번까지 다시 시도한다. 한 회사가 실패해도 다른 회사는 계속 진행한다
 - LLM·임베딩을 부르는 작업은 `llm` 풀(크기 1)로 한 번에 하나씩 돈다. 11곳이 동시에 몰리면 임베딩 400, 네이버 검색 API 429가 났다
-- 노트북이 꺼져 있던 날은 몰아서 돌리지 않는다(catchup 끔)
+- 서버가 꺼져 있던 날은 몰아서 돌리지 않는다(catchup 끔)
 - 회사별 작업이 하나라도 실패하면 실행 전체가 실패로 표시된다(`all_companies_ok`). 확인 화면 갱신과 카드 올리기(`publish_cards`)는 실패해도 돈다
 - `publish_cards`는 카드와 manifest를 AWS 공용 버킷에 올린다. BE가 1시간마다 manifest를 보고 DB에 넣는다([카드 올리기](../pipeline/README.md#카드-올리기-))
 
@@ -47,11 +49,11 @@ docker compose down      # 끄기. 실행 기록과 수집 데이터는 남는�
 
 ## EC2 배포
 
-`company-pipeline/` 변경이 develop에 병합되면 CI `pipeline-deploy` 잡이 교보재 EC2에 배포한다(팀 개발 서버와 같은 방식).
+`company-pipeline/`이나 공용 패키지(`shared/`) 변경이 develop에 병합되면 CI `pipeline-deploy` 잡이 교보재 EC2에 배포한다(팀 개발 서버와 같은 방식).
 
 ```
 develop 병합 → EC2 러너(태그 a301-pipeline-deploy, Protected, shell)
-→ 코드를 /opt/a301-pipeline 으로 복사 (.env·pipeline/data·airflow/logs는 그대로)
+→ 코드(pipeline·airflow)와 공용 패키지(shared)를 /opt/a301-pipeline 으로 복사 (.env·pipeline/data·airflow/logs는 그대로)
 → docker compose up -d → scheduler 헬스체크
 ```
 
@@ -62,6 +64,7 @@ develop 병합 → EC2 러너(태그 a301-pipeline-deploy, Protected, shell)
 | API 키 | `/opt/a301-pipeline/.env`에 처음 한 번 직접 둔다(소유자 `gitlab-runner`, 권한 600). git·CI 변수에 두지 않는다. 카드 올리기용 `CARD_S3_BUCKET`·`CARD_AWS_*`도 여기에 더한다 |
 | 메모리 | `AIRFLOW__CORE__PARALLELISM=4`. 기본 32면 실행 프로세스가 약 1GB를 잡아 4GB에서 작업이 메모리 부족으로 죽었다 |
 | 폴더 권한 | 컨테이너 안 Airflow는 uid 50000. 배포 잡이 `pipeline/data`·`airflow/logs` 소유자를 맞춘다 |
+| 공용 패키지 | 회사 카드 분류 목록(`shared/company_taxonomy`)을 컨테이너의 `/opt/ai/company_taxonomy`에 연결한다. 서버 경로는 배포 잡이 `airflow/.env`의 `COMPANY_TAXONOMY_DIR`에 기록한다 |
 | 카드 확인 화면 | `viewer` 컨테이너(127.0.0.1:8765). 매일 작업이 갱신한 `data/viewer_data.js`를 보여 주고 회사 추가도 된다(DART·GMS 키 사용) |
 | 회사 목록 | `COMPANIES_PATH` = `pipeline/data/companies.json`(배포 때 덮어쓰지 않음). 처음 한 번 git 목록을 복사하고, 그 뒤로는 화면에서 추가한 회사가 쌓인다 |
 | 공개 주소 | Cloudflare Tunnel `a301-pipeline-ec2` + Access(허용 이메일만, 일회용 코드). `pipeline.hangguet.co.kr` → Airflow(`localhost:8080`), 카드 확인 화면은 `localhost:8765`로 연결 |
@@ -92,7 +95,7 @@ develop 병합 → EC2 러너(태그 a301-pipeline-deploy, Protected, shell)
 
 - `raw/`는 덮어쓰지 않는다. 규칙·프롬프트를 바꿔도 다시 받지 않고 다시 가공할 수 있다
 - 카드는 `pipeline/data/cards/`(git 제외)에 만들고, `publish_cards`가 MinIO가 아닌 AWS 공용 버킷(`CARD_S3_BUCKET`)에 올린다. 카드 형식은 [pipeline/README.md](../pipeline/README.md#카드-형식)
-- 서버 배포는 MVP 서버(Lightsail)가 아니라 교보재 EC2에 한다. 계획: [박다빈/deploy_plan](../../박다빈/deploy_plan/README.md)
+- 서버 배포는 MVP 서버(SSAFY EC2)가 아니라 교보재 EC2에 한다. 계획: [박다빈/deploy_plan](../../박다빈/deploy_plan/README.md)
 - Docker 없이 직접 실행할 때 `S3_ENDPOINT`가 없으면 MinIO 대신 `pipeline/data/` 폴더에 같은 경로로 저장한다. 직접 실행하면서 MinIO를 쓰려면 `company-pipeline/.env`에 추가한다(컨테이너는 compose 설정이 우선이라 영향 없음):
 
 ```

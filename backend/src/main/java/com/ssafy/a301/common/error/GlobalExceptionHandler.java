@@ -31,7 +31,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ProblemDetail> handleApi(ApiException ex) {
-        return ResponseEntity.status(ex.errorCode().status()).body(problem(ex.errorCode()));
+        ProblemDetail pd = problem(ex.errorCode());
+        var response = ResponseEntity.status(ex.errorCode().status());
+        if (ex.retryAfter() != null) {
+            // 초 단위로 올려 남은 시간보다 일찍 다시 시도하지 않게 한다
+            long seconds = Math.max(1, (ex.retryAfter().toMillis() + 999) / 1000);
+            pd.setProperty("retryAfterSeconds", seconds);
+            response.header(HttpHeaders.RETRY_AFTER, Long.toString(seconds));
+        }
+        return response.body(pd);
     }
 
     @ExceptionHandler(FieldValidationException.class)
@@ -136,14 +144,18 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @Override
     protected ResponseEntity<Object> createResponseEntity(
             Object body, HttpHeaders headers, HttpStatusCode statusCode, WebRequest request) {
-        if (body instanceof ProblemDetail pd
-                && (pd.getProperties() == null || !pd.getProperties().containsKey("code"))) {
+        if (body instanceof ProblemDetail pd && !hasCode(pd)) {
             String code = defaultCode(statusCode);
             pd.setProperty("code", code);
             // Spring 기본 문구는 영어 내부 메시지(경로 등)라 사용자용 문구로 바꾼다
             pd.setDetail(defaultDetail(code));
         }
         return super.createResponseEntity(body, headers, statusCode, request);
+    }
+
+    private static boolean hasCode(ProblemDetail pd) {
+        Map<String, Object> properties = pd.getProperties();
+        return properties != null && properties.containsKey("code");
     }
 
     private ResponseEntity<Object> validationFailed(List<Map<String, String>> errors) {

@@ -173,4 +173,5 @@ export const REPLAY = {
       timeline: null,
     },
   ],
+  segments: null,
 } satisfies ReplayResponse;

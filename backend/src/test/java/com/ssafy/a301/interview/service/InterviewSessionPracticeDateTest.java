@@ -13,9 +13,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.ssafy.a301.application.domain.Application;
+import com.ssafy.a301.application.repository.ApplicationClaimRepository;
 import com.ssafy.a301.application.repository.ApplicationRepository;
+import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.company.service.CompanyCardFinder;
+import com.ssafy.a301.group.repository.InterviewGroupRepository;
 import com.ssafy.a301.group.service.GroupEndService;
+import com.ssafy.a301.group.service.GroupTurnService;
 import com.ssafy.a301.interview.domain.InterviewMode;
 import com.ssafy.a301.interview.domain.InterviewSession;
 import com.ssafy.a301.interview.domain.Persona;
@@ -55,6 +59,7 @@ class InterviewSessionPracticeDateTest {
     @Mock private AnswerRepository answers;
     @Mock private InterviewPlanRepository plans;
     @Mock private ApplicationRepository applications;
+    @Mock private ApplicationClaimRepository applicationClaims;
     @Mock private UserRepository users;
     @Mock private PracticeLogRepository practiceLogs;
     @Mock private SessionRuntimeService runtimes;
@@ -66,6 +71,10 @@ class InterviewSessionPracticeDateTest {
     @Mock private CompanyCardFinder companyCards;
     @Mock private InterviewCapacity capacity;
     @Mock private GroupEndService groupEnds;
+    @Mock private GroupTurnService groupTurns;
+    @Mock private InterviewGroupRepository groups;
+    @Mock private QuestionPoolAssigner pools;
+    @Mock private QuestionPoolDiscarder discarder;
     private InterviewSessionService service;
 
     @BeforeEach
@@ -94,7 +103,12 @@ class InterviewSessionPracticeDateTest {
                         companyCards,
                         capacity,
                         ender,
-                        groupEnds);
+                        groupEnds,
+                        groupTurns,
+                        groups,
+                        applicationClaims,
+                        pools,
+                        discarder);
         when(transactions.execute(any()))
                 .thenAnswer(
                         invocation -> {
@@ -115,7 +129,7 @@ class InterviewSessionPracticeDateTest {
         when(practiceLogs.insertIfAbsent(1, START_DATE)).thenReturn(1);
 
         try (var time = mockStatic(OffsetDateTime.class, CALLS_REAL_METHODS)) {
-            time.when(OffsetDateTime::now).thenReturn(END);
+            time.when(() -> OffsetDateTime.now(KoreaTime.ZONE)).thenReturn(END);
             var result = service.end(1, 55, null);
             assertThat(result.leveledUp()).isTrue();
             assertThat(result.endedAt()).isEqualTo(END);
@@ -130,7 +144,7 @@ class InterviewSessionPracticeDateTest {
         when(practiceLogs.findPracticeDatesByUserId(1)).thenReturn(List.of(START_DATE));
         when(practiceLogs.insertIfAbsent(1, START_DATE)).thenReturn(0);
         try (var time = mockStatic(OffsetDateTime.class, CALLS_REAL_METHODS)) {
-            time.when(OffsetDateTime::now).thenReturn(END);
+            time.when(() -> OffsetDateTime.now(KoreaTime.ZONE)).thenReturn(END);
             assertThat(service.end(1, 55, null).leveledUp()).isFalse();
         }
     }
@@ -143,7 +157,7 @@ class InterviewSessionPracticeDateTest {
                 .thenReturn(List.of(oldDate.minusDays(2), oldDate.minusDays(1)));
         when(practiceLogs.insertIfAbsent(1, oldDate)).thenReturn(1);
         try (var time = mockStatic(OffsetDateTime.class, CALLS_REAL_METHODS)) {
-            time.when(OffsetDateTime::now).thenReturn(END);
+            time.when(() -> OffsetDateTime.now(KoreaTime.ZONE)).thenReturn(END);
             assertThat(service.end(1, 55, null).leveledUp()).isFalse();
         }
         verify(practiceLogs).insertIfAbsent(1, oldDate);
@@ -153,7 +167,7 @@ class InterviewSessionPracticeDateTest {
     void interviewWithoutAnswersDoesNotRecordAnyPracticeDate() {
         session(END.minusHours(1), 0);
         try (var time = mockStatic(OffsetDateTime.class, CALLS_REAL_METHODS)) {
-            time.when(OffsetDateTime::now).thenReturn(END);
+            time.when(() -> OffsetDateTime.now(KoreaTime.ZONE)).thenReturn(END);
             assertThat(service.end(1, 55, null).leveledUp()).isFalse();
         }
         verify(practiceLogs, never()).insertIfAbsent(anyLong(), any());

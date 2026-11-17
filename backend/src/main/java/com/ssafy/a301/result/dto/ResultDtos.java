@@ -72,7 +72,12 @@ public final class ResultDtos {
             @Schema(description = "평가 기준 4개") List<SessionScore> sessionScores,
             @Schema(description = "질문별 피드백, 질문 순") List<AnswerFeedback> answers,
             @Schema(description = "음성 지표. 채팅 면접이면 null", nullable = true)
-                    SpeechMetrics speechMetrics) {}
+                    SpeechMetrics speechMetrics,
+            @Schema(
+                            description =
+                                    "그룹 면접이 AI 면접관 장애로 중간에 끝나 일부 답변으로 만든 결과면 true. 그 밖에는 false",
+                            example = "false")
+                    boolean partial) {}
 
     public record ReplayItem(
             @Schema(description = "질문 id", example = "301") long questionId,
@@ -144,5 +149,26 @@ public final class ResultDtos {
                     VideoStatus videoStatus,
             @Schema(description = "녹화 영상 임시 주소(만료됨). videoStatus가 READY일 때만 값이 있다", nullable = true)
                     String videoUrl,
-            @Schema(description = "질문 순") List<ReplayItem> items) {}
+            @Schema(description = "질문 순") List<ReplayItem> items,
+            @Schema(
+                            description =
+                                    "그룹 화상 면접만. 본인 답변 구간만 이어 붙인 영상의 구간 목록(시간 순). 질문 마커는 그 질문 구간의"
+                                            + " videoStart다. 개인 면접 · 채팅이면 null",
+                            nullable = true)
+                    List<ReplaySegment> segments) {}
+
+    /** 6.4 그룹 화상 면접의 본인 답변 구간(docs/그룹면접-설계.md 6.12) */
+    public record ReplaySegment(
+            @Schema(description = "질문 순서", example = "1") int seq,
+            @Schema(description = "이어 붙인 영상에서 구간이 시작하는 위치(초, 소수 셋째 자리)", example = "0.0")
+                    double videoStart,
+            @Schema(description = "이어 붙인 영상에서 구간이 끝나는 위치(초)", example = "95.42") double videoEnd,
+            @Schema(description = "구간이 시작한 원래 시각(질문을 낸 시각)") OffsetDateTime startedAt) {}
+
+    /** 6.5 녹화 다시 합치기 응답 */
+    public record RecordingRetryResponse(
+            @Schema(
+                            description = "다시 합치기를 시작해 언제나 MERGING이다. 화면은 6.4를 다시 조회한다",
+                            example = "MERGING")
+                    VideoStatus videoStatus) {}
 }

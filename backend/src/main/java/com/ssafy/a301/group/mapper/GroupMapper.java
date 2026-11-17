@@ -1,5 +1,6 @@
 package com.ssafy.a301.group.mapper;
 
+import com.ssafy.a301.group.domain.GroupPhase;
 import com.ssafy.a301.group.domain.GroupStatus;
 import com.ssafy.a301.group.domain.InterviewGroup;
 import com.ssafy.a301.group.domain.InterviewGroupParticipant;
@@ -52,8 +53,8 @@ public final class GroupMapper {
     }
 
     /**
-     * 면접방 정보(API 명세 10.11). 시작한 그룹만 부른다. 참가자는 답변 순서대로 담는다. 이탈(ABSENT · absentUntil) · 질문을 모두
-     * 마침(DONE) · 끝난 이유는 진행 처리를 구현할 때 채운다.
+     * 면접방 정보(API 명세 10.11). 시작한 그룹만 부른다. 참가자는 답변 순서대로 담는다. 남은 질문이 없거나 이탈한 사람을 기다리면(WAITING) turn은
+     * null이다.
      */
     public static RoomInfo toRoomInfo(
             InterviewGroup group,
@@ -69,20 +70,26 @@ public final class GroupMapper {
                         .filter(p -> p.getSession().getId().equals(group.getTurnSessionId()))
                         .findFirst();
         boolean followup = group.getTurnKind() == TurnKind.FOLLOWUP;
+        // 꼬리질문 판단(DECIDING)은 지금 질문을 끝낸 뒤라 끝낸 기본 질문 수에 이미 들어 있다
+        int answering = group.getPhase() == GroupPhase.DECIDING ? 0 : 1;
+        Integer baseIndex =
+                followup ? null : current.map(p -> p.getBaseDone() + answering).orElse(null);
         TurnInfo turn =
-                new TurnInfo(
-                        group.getTurnSessionId(),
-                        group.getTurnSeq(),
-                        group.getTurnKind(),
-                        followup ? null : current.map(p -> p.getBaseDone() + 1).orElse(null),
-                        group.getTurnAnnounce(),
-                        group.getDeadlineAt(),
-                        group.isExtended(),
-                        current.map(
-                                        p ->
-                                                InterviewGroupParticipant.MAX_FOLLOWUPS
-                                                        - p.getFollowupsUsed())
-                                .orElse(0));
+                group.getTurnSessionId() == null
+                        ? null
+                        : new TurnInfo(
+                                group.getTurnSessionId(),
+                                group.getTurnSeq(),
+                                group.getTurnKind(),
+                                baseIndex,
+                                group.getTurnAnnounce(),
+                                group.getDeadlineAt(),
+                                group.isExtended(),
+                                current.map(
+                                                p ->
+                                                        InterviewGroupParticipant.MAX_FOLLOWUPS
+                                                                - p.getFollowupsUsed())
+                                        .orElse(0));
         int currentOrder = current.map(InterviewGroupParticipant::getTurnOrder).orElse(0);
         return new RoomInfo(
                 group.getTurnVersion(),
@@ -91,21 +98,27 @@ public final class GroupMapper {
                 group.getRound(),
                 group.getPhase(),
                 turn,
-                ordered.stream()
-                        .map(
-                                p ->
-                                        new RoomParticipant(
-                                                p.getSession().getId(),
-                                                p.getTurnOrder(),
-                                                state(group.getStatus(), p),
-                                                null,
-                                                null))
-                        .toList(),
-                ordered.stream()
-                        .filter(p -> p.getTurnOrder() > currentOrder)
-                        .filter(p -> p.getSession().getStatus() == SessionStatus.IN_PROGRESS)
-                        .map(p -> p.getSession().getId())
-                        .toList());
+                ordered.stream().map(p -> toRoomParticipant(group.getStatus(), p)).toList(),
+                turn == null
+                        ? List.of()
+                        : ordered.stream()
+                                .filter(p -> p.getTurnOrder() > currentOrder)
+                                .filter(p -> p.isAnswering() && !p.isAbsent())
+                                .map(p -> p.getSession().getId())
+                                .toList());
+    }
+
+    private static RoomParticipant toRoomParticipant(
+            GroupStatus status, InterviewGroupParticipant participant) {
+        ParticipantState state = state(status, participant);
+        return new RoomParticipant(
+                participant.getSession().getId(),
+                participant.getTurnOrder(),
+                state,
+                state == ParticipantState.ABSENT ? participant.absentUntil() : null,
+                Optional.ofNullable(participant.getSession().getEndReason())
+                        .map(Enum::name)
+                        .orElse(null));
     }
 
     public static ParticipantResponse toParticipantResponse(
@@ -136,14 +149,18 @@ public final class GroupMapper {
                 (int) participantCount);
     }
 
-    // 시작 전이면 WAITING, 진행 중이면 면접이 진행 중인지로 정한다. 이탈(ABSENT) · 질문을 모두 마침(DONE)은 진행을 구현할 때 더한다
+    // 시작 전이면 WAITING, 진행 중이면 면접이 진행 중인지 · 질문을 모두 마쳤는지 · 면접방에서 나갔는지로 정한다
     private static ParticipantState state(
             GroupStatus status, InterviewGroupParticipant participant) {
         if (status != GroupStatus.IN_PROGRESS && status != GroupStatus.ENDED) {
             return ParticipantState.WAITING;
         }
-        return participant.getSession().getStatus() == SessionStatus.IN_PROGRESS
-                ? ParticipantState.PRESENT
-                : ParticipantState.ENDED;
+        if (participant.getSession().getStatus() != SessionStatus.IN_PROGRESS) {
+            return ParticipantState.ENDED;
+        }
+        if (participant.isDone()) {
+            return ParticipantState.DONE;
+        }
+        return participant.isAbsent() ? ParticipantState.ABSENT : ParticipantState.PRESENT;
     }
 }

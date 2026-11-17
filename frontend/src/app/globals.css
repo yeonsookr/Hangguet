@@ -6,7 +6,7 @@
 /* Figma "Color" 변수 컬렉션(Light/Dark)과 이름을 맞춘다. 예: bg-surface, text-text-1 */
 @theme {
   --font-sans:
-    var(--font-pretendard), Pretendard, -apple-system, BlinkMacSystemFont, system-ui,
+    "Pretendard Variable", Pretendard, -apple-system, BlinkMacSystemFont, system-ui,
     "Apple SD Gothic Neo", "Noto Sans KR", sans-serif;
 
   --color-brand: #ff8a3d;
@@ -72,7 +72,9 @@
     min-height: 100%;
     display: flex;
     flex-direction: column;
-    overflow-x: hidden;
+    /* hidden이면 메뉴 · 모달이 html을 잠글 때(use-lock-scroll) body가 스크롤 영역이 되어 sticky 헤더가 문서 맨 위로 돌아간다.
+       clip은 스크롤 영역을 만들지 않아 평소처럼 가로 넘침만 자른다. */
+    overflow-x: clip;
     background: var(--color-bg);
     color: var(--color-text-1);
     font-family: var(--font-sans);

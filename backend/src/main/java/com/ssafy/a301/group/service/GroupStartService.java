@@ -2,6 +2,7 @@ package com.ssafy.a301.group.service;
 
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
+import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.group.domain.CommonQuestion;
 import com.ssafy.a301.group.domain.CommonQuestionType;
 import com.ssafy.a301.group.domain.GroupCommonQuestion;
@@ -26,6 +27,7 @@ import com.ssafy.a301.interview.service.SessionRuntimeService;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -61,6 +63,7 @@ public class GroupStartService {
     private final GroupResponses responses;
     private final TransactionTemplate transactions;
     private final InterviewCapacity capacity;
+    private final GroupRoomUpdates roomUpdates;
     private final Duration waitingExpiry;
     private final Duration askingTimeout;
 
@@ -75,6 +78,7 @@ public class GroupStartService {
             GroupResponses responses,
             TransactionTemplate transactions,
             InterviewCapacity capacity,
+            GroupRoomUpdates roomUpdates,
             @Value("${group.waiting-expiry:1h}") Duration waitingExpiry,
             @Value("${group.asking-timeout:20s}") Duration askingTimeout) {
         this.groups = groups;
@@ -87,6 +91,7 @@ public class GroupStartService {
         this.responses = responses;
         this.transactions = transactions;
         this.capacity = capacity;
+        this.roomUpdates = roomUpdates;
         this.waitingExpiry = waitingExpiry;
         this.askingTimeout = askingTimeout;
     }
@@ -97,7 +102,8 @@ public class GroupStartService {
      * 10.4에서 IN_PROGRESS를 보고 5.14로 받는다.
      */
     public GroupResponse start(long userId, long groupId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        // 녹화 원본 위치는 시작 시각의 밀리초다(6.12). DB에 저장하며 마이크로초로 반올림돼도 밀리초가 바뀌지 않게 미리 자른다
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE).truncatedTo(ChronoUnit.MILLIS);
         return transactions.execute(
                 status -> {
                     InterviewGroup group =
@@ -136,8 +142,10 @@ public class GroupStartService {
                             groupId,
                             video,
                             assignment(group, ordered),
-                            JSON.writeValueAsString(GroupMapper.toRoomInfo(group, active, now)));
+                            JSON.writeValueAsString(GroupMapper.toRoomInfo(group, active, now)),
+                            now);
                     closeRoomOnRollback(groupId);
+                    roomUpdates.markOpenedAfterCommit(group);
                     return responses.of(
                             group,
                             active,
@@ -180,6 +188,8 @@ public class GroupStartService {
         }
         for (int i = 0; i < ordered.size(); i++) {
             ordered.get(i).assignTurnOrder(i + 1);
+            // 시작 실패한 시도에서 남은 이탈 기록은 다시 시작하면 지운다
+            ordered.get(i).markPresent();
         }
         return ordered;
     }
@@ -219,13 +229,21 @@ public class GroupStartService {
         return assignment;
     }
 
-    private List<Map<String, String>> personalQuestions(long sessionId) {
+    // 연결 회사 항목은 꼬리질문 생성의 입력이다. 연결하지 않은 질문은 null(AI 명세 6.7)
+    private List<Map<String, Object>> personalQuestions(long sessionId) {
         InterviewPlan plan =
                 plans.findById(sessionId)
                         .orElseThrow(() -> new IllegalStateException("플랜이 없다: " + sessionId));
         return plan.getQuestions().stream()
                 .sorted(Comparator.comparingInt(PlanQuestion::seq))
-                .map(q -> Map.of("content", q.content(), "criteria", q.criteria()))
+                .map(
+                        q -> {
+                            Map<String, Object> question = new LinkedHashMap<>();
+                            question.put("content", q.content());
+                            question.put("criteria", q.criteria());
+                            question.put("companyItem", q.companyItem());
+                            return question;
+                        })
                 .toList();
     }
 

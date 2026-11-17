@@ -2,6 +2,7 @@ package com.ssafy.a301.group.service;
 
 import com.ssafy.a301.common.error.ApiException;
 import com.ssafy.a301.common.error.ErrorCode;
+import com.ssafy.a301.common.time.KoreaTime;
 import com.ssafy.a301.group.domain.GroupStatus;
 import com.ssafy.a301.group.domain.InterviewGroup;
 import com.ssafy.a301.group.domain.InterviewGroupParticipant;
@@ -29,6 +30,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -81,7 +84,7 @@ public class InterviewGroupService {
 
     /** 10.1. 그룹(WAITING, 초대 코드) → 방장 면접(그룹용 PLAN 작업) → 참가자 행을 한 트랜잭션에서 만든다. */
     public GroupResponse create(long userId, GroupCreateRequest request) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         GroupResponse response =
                 transactions.execute(
                         status -> {
@@ -105,13 +108,13 @@ public class InterviewGroupService {
                                             now));
                             return response(group, userId, null, now);
                         });
-        touch(() -> presence.record(response.groupId(), userId, now.toInstant()));
+        touch(() -> presence.markSeen(response.groupId(), userId, now.toInstant()));
         return response;
     }
 
     /** 10.2. 대기 중이고 오래되지 않은 그룹만 보여 준다. 그 밖에는 없는 코드와 같이 404다. */
     public InviteResponse invite(String inviteCode) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         return transactions.execute(
                 status -> {
                     InterviewGroup group =
@@ -126,7 +129,7 @@ public class InterviewGroupService {
 
     /** 10.3. 정원 확인과 면접 만들기를 그룹 행 잠금 안에서 해 마지막 자리에 두 명이 동시에 들어오지 못하게 한다. */
     public GroupResponse join(long userId, GroupJoinRequest request) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         GroupResponse response =
                 transactions.execute(
                         status -> {
@@ -159,7 +162,7 @@ public class InterviewGroupService {
                                     request.jobCategory() != group.getJobCategory(),
                                     now);
                         });
-        touch(() -> presence.record(response.groupId(), userId, now.toInstant()));
+        touch(() -> presence.markSeen(response.groupId(), userId, now.toInstant()));
         return response;
     }
 
@@ -168,7 +171,7 @@ public class InterviewGroupService {
      * 가장 먼저 들어온 사람에게 방장을 넘긴다(6.1). 바꿀 일이 있을 때만 그룹 행을 잠근다.
      */
     public GroupResponse get(long userId, long groupId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         boolean needsUpdate =
                 Boolean.TRUE.equals(
                         transactions.execute(
@@ -180,7 +183,7 @@ public class InterviewGroupService {
                                     if (group.getStatus().isLobby()) {
                                         touch(
                                                 () ->
-                                                        presence.record(
+                                                        presence.markSeen(
                                                                 groupId, userId, now.toInstant()));
                                     }
                                     return group.isExpired(now, waitingExpiry)
@@ -203,7 +206,7 @@ public class InterviewGroupService {
 
     /** 10.5. 대기실 · 시작 실패 상태에서만. 다시 보내도 결과가 같다. */
     public GroupResponse changeReady(long userId, long groupId, boolean ready) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         return transactions.execute(
                 status -> {
                     InterviewGroup group = lock(groupId);
@@ -223,7 +226,7 @@ public class InterviewGroupService {
      * 참가자가 없거나 시작 실패 뒤 1명 이하면 그룹을 취소한다(5.1).
      */
     public void leave(long userId, long groupId) {
-        OffsetDateTime now = OffsetDateTime.now();
+        OffsetDateTime now = OffsetDateTime.now(KoreaTime.ZONE);
         transactions.executeWithoutResult(
                 status -> {
                     InterviewGroup group = lock(groupId);
@@ -233,18 +236,48 @@ public class InterviewGroupService {
                     if (!group.getStatus().isLobby()) {
                         throw new ApiException(ErrorCode.INVALID_GROUP_STATE);
                     }
-                    me.leave(now);
-                    List<InterviewGroupParticipant> remaining =
-                            active.stream().filter(p -> p != me).toList();
-                    if (remaining.isEmpty()
-                            || (group.getStatus() == GroupStatus.START_FAILED
-                                    && remaining.size() <= 1)) {
-                        group.cancel();
-                    } else if (group.isHost(userId)) {
-                        handOverHost(group, remaining);
-                    }
+                    leave(group, active, me, now);
                 });
         touch(() -> presence.remove(groupId, userId));
+    }
+
+    /**
+     * 2.7 탈퇴. 회원 행을 잠근 트랜잭션 안에서 부른다(잠금 순서 회원 → 그룹, 9장). 대기실 · 시작 실패 그룹에서는 10.6과 같이 나간다. 진행 중인 그룹은
+     * 그대로 두고, 그 면접이 진행 중이면 탈퇴가 막힌다(호출하는 쪽이 이 뒤에 면접 상태를 확인한다). 대기실 접속 기록은 커밋 뒤에 지운다.
+     */
+    public void leaveForWithdrawal(long userId, OffsetDateTime now) {
+        for (long groupId :
+                participants.findCurrentGroupIds(userId, CURRENT_GROUP, CURRENT_SESSION)) {
+            InterviewGroup group = lock(groupId);
+            if (!group.getStatus().isLobby()) {
+                continue;
+            }
+            List<InterviewGroupParticipant> active = participants.findActiveByGroupId(groupId);
+            leave(group, active, requireParticipant(active, userId), now);
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            touch(() -> presence.remove(groupId, userId));
+                        }
+                    });
+        }
+    }
+
+    // 그룹 행을 잠근 뒤 부른다. 방장이 나가면 남은 참가자 중 가장 먼저 들어온 사람이 방장이 되고, 남은 참가자가 없거나 시작 실패 뒤 1명 이하면 취소한다
+    private static void leave(
+            InterviewGroup group,
+            List<InterviewGroupParticipant> active,
+            InterviewGroupParticipant me,
+            OffsetDateTime now) {
+        me.leave(now);
+        List<InterviewGroupParticipant> remaining = active.stream().filter(p -> p != me).toList();
+        if (remaining.isEmpty()
+                || (group.getStatus() == GroupStatus.START_FAILED && remaining.size() <= 1)) {
+            group.cancel();
+        } else if (group.isHost(me.getUser().getId())) {
+            handOverHost(group, remaining);
+        }
     }
 
     private User lockUser(long userId) {

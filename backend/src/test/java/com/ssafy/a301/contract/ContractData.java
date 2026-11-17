@@ -9,7 +9,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 final class ContractData {
     final List<Long> users = new ArrayList<>();
 
-    /** 재생된 요청(회원가입)이 만든 회원 */
+    /** 재생된 요청(회원가입 · 소셜 회원가입)이 만든 회원 */
     final List<String> emails = new ArrayList<>();
 
     final List<Long> notices = new ArrayList<>();
@@ -29,6 +29,7 @@ final class ContractData {
             users.addAll(
                     jdbc.queryForList("SELECT id FROM users WHERE email = ?", Long.class, email));
         }
+        deleteGroups(jdbc);
         users.forEach(id -> deleteUser(jdbc, id));
         String guestInquiries =
                 "SELECT id FROM inquiries WHERE user_id IS NULL AND email = ? AND created_at >= ?";
@@ -60,6 +61,23 @@ final class ContractData {
         jdbc.update("DELETE FROM companies WHERE corp_code = ?", CORP_CODE);
     }
 
+    /**
+     * 그룹 면접(10장)은 회원 여럿의 면접을 묶어 회원마다 지우기 전에 먼저 푼다: 그룹의 지금 차례 → 참가자 → 면접의 그룹 → 그룹(방장) 순서. 방장이
+     * 바뀌었어도(대기실 방장 넘김) 상황이 만든 회원끼리의 그룹이라 모두 지워진다.
+     */
+    private void deleteGroups(JdbcTemplate jdbc) {
+        for (long id : users) {
+            jdbc.update(
+                    "UPDATE interview_groups SET turn_session_id = NULL WHERE host_user_id = ?",
+                    id);
+            jdbc.update("DELETE FROM interview_group_participants WHERE user_id = ?", id);
+            jdbc.update("UPDATE interview_sessions SET group_id = NULL WHERE user_id = ?", id);
+        }
+        for (long id : users) {
+            jdbc.update("DELETE FROM interview_groups WHERE host_user_id = ?", id);
+        }
+    }
+
     /** 회원과 회원이 만든 데이터를 외래키 순서대로 지운다. */
     private static void deleteUser(JdbcTemplate jdbc, long id) {
         String sessions = "SELECT id FROM interview_sessions WHERE user_id = " + id;
@@ -80,6 +98,15 @@ final class ContractData {
                         + inquiries
                         + "))");
         jdbc.update("DELETE FROM inquiry_messages WHERE inquiry_id IN (" + inquiries + ")");
+        // 지원서 주장 · 질문 보관함 · 주장 추출 작업은 면접이 아니라 지원서를 가리킨다
+        for (String table : List.of("ai_job_outbox", "application_claims", "question_pool_items")) {
+            jdbc.update(
+                    "DELETE FROM "
+                            + table
+                            + " WHERE application_id IN (SELECT id FROM applications WHERE user_id"
+                            + " = ?)",
+                    id);
+        }
         jdbc.update(
                 "DELETE FROM cover_letter_items WHERE application_id IN (SELECT id FROM"
                         + " applications WHERE user_id = ?)",
@@ -94,7 +121,8 @@ final class ContractData {
                         "streak_freezes",
                         "streak_freeze_grant_targets",
                         "user_agreements",
-                        "user_social_accounts")) {
+                        "user_social_accounts",
+                        "practice_alarms")) {
             jdbc.update("DELETE FROM " + table + " WHERE user_id = ?", id);
         }
         jdbc.update("DELETE FROM users WHERE id = ?", id);

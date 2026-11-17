@@ -30,7 +30,7 @@ export function ReviewView({
   fromResult,
   surveyUrl,
   userId,
-}: {
+}: Readonly<{
   review: GrowthReviewResponse;
   /** 리뷰한 날이 한국 시간 오늘인지 */
   today: boolean;
@@ -39,7 +39,7 @@ export function ReviewView({
   /** 설문 구글폼 주소. 없으면 설문을 띄우지 않는다 */
   surveyUrl: string | null;
   userId: number | null;
-}) {
+}>) {
   const router = useRouter();
   const pathname = usePathname();
   const leveledUp = useInterviewStore((state) => state.leveledUp);
@@ -48,9 +48,11 @@ export function ReviewView({
   const [celebrating, setCelebrating] = useState(fromResult && review.interviewCount === 1);
   const first = review.isFirst;
   const round = today ? surveyRound(review.streakOnDate) : null;
+  const day = today ? "오늘" : "이날";
+  const todayPrefix = today ? "오늘 " : "";
   const sub = first
-    ? `첫 면접을 마쳤어요 · ${today ? "오늘" : "이날"}이 나의 기준점이에요`
-    : `${monthDay(review.practiceDate)} · ${today ? "오늘 " : ""}면접 ${review.interviewCount}회 · ${review.practiceMinutes}분`;
+    ? `첫 면접을 마쳤어요 · ${day}이 나의 기준점이에요`
+    : `${monthDay(review.practiceDate)} · ${todayPrefix}면접 ${review.interviewCount}회 · ${review.practiceMinutes}분`;
 
   function finishCelebration() {
     setCelebrating(false);
@@ -70,28 +72,31 @@ export function ReviewView({
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-[1152px] flex-col items-center gap-[26px] px-4 pt-8 pb-12">
-      <Celebrate days={review.streakOnDate} first={first} sub={sub} />
-      <ReviewWeek
-        days={reviewWeek(review, today)}
-        streak={review.streakOnDate}
-        first={first}
-        today={today}
-      />
-      {/* 두 카드는 같은 높이로 맞춘다('다음에 해볼 것'은 글이 짧아도 옆 카드만큼 크다. 사용자 결정 2026-10-22). */}
-      <div className="grid w-full max-w-[1120px] gap-5 lg:grid-cols-2">
-        {first ? (
-          <BaselineCard criteria={review.criteria} today={today} />
-        ) : (
-          <ImprovedCard criteria={review.criteria} today={today} />
+    // 종이폭죽 조각이 화면 밖(옆)까지 날아가 문서 폭을 넓히면 모바일에서 화면이 축소돼 보이므로, 화면 폭에서 가로로만 자른다.
+    <div className="w-full overflow-x-clip">
+      <div className="mx-auto flex w-full max-w-[1152px] flex-col items-center gap-[26px] px-4 pt-8 pb-12">
+        <Celebrate days={review.streakOnDate} first={first} sub={sub} />
+        <ReviewWeek
+          days={reviewWeek(review, today)}
+          streak={review.streakOnDate}
+          first={first}
+          today={today}
+        />
+        {/* 두 카드는 같은 높이로 맞춘다('다음에 해볼 것'은 글이 짧아도 옆 카드만큼 크다. 사용자 결정 2026-10-22). */}
+        <div className="grid w-full max-w-[1120px] gap-5 lg:grid-cols-2">
+          {first ? (
+            <BaselineCard criteria={review.criteria} today={today} />
+          ) : (
+            <ImprovedCard criteria={review.criteria} today={today} />
+          )}
+          <NextActionCard actions={review.nextActions} />
+        </div>
+        <ReviewDecision today={today} />
+        {round !== null && surveyUrl && userId !== null && (
+          <SurveyModal round={round} surveyUrl={surveyUrl} userId={userId} />
         )}
-        <NextActionCard actions={review.nextActions} />
+        <Toast />
       </div>
-      <ReviewDecision today={today} />
-      {round !== null && surveyUrl && userId !== null && (
-        <SurveyModal round={round} surveyUrl={surveyUrl} userId={userId} />
-      )}
-      <Toast />
     </div>
   );
 }

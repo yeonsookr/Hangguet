@@ -2,24 +2,34 @@ import logging
 from typing import Any
 
 import pytest
+from company_taxonomy.talent_criteria import TALENT_CRITERIA
 
 from app.common.cover_letter import CoverLetterItem
 from app.interview.plan.claims import (
     build_claim_messages,
     parse_claims,
     request_claims,
+    sentence_items,
     split_sentences,
 )
 from app.interview.plan.llm import PlanOutputError
 from app.interview.plan.rules import MAX_CLAIMS
+from app.interview.talent import criteria_lines
 from app.worker.messages import Claim, ClaimType
 from tests.interview.plan.fakes import JOB, FakeChat
 
 SENTENCES = split_sentences(JOB.cover_letter_items)
 
 
-def claim(text: Any, claim_type: Any, sentence_no: Any) -> dict[str, Any]:
-    return {"text": text, "type": claim_type, "sentenceNo": sentence_no}
+def claim(
+    text: Any, claim_type: Any, sentence_no: Any, talent_criteria: Any = ()
+) -> dict[str, Any]:
+    return {
+        "text": text,
+        "type": claim_type,
+        "sentenceNo": sentence_no,
+        "talentCriteria": list(talent_criteria),
+    }
 
 
 def test_splits_cover_letter_by_lines_and_sentence_endings() -> None:
@@ -63,6 +73,15 @@ def test_question_is_split_by_the_same_rule_before_its_answer() -> None:
     assert user.endswith("[1] 지원 동기를 쓰세요.\n[2] 500자 이내로.\n[3] 답변입니다.")
 
 
+def test_sentence_items_follow_sentence_numbers() -> None:
+    """문장마다 속한 문항 번호를 split_sentences와 같은 순서로 반환한다(AI 명세 2장 STEP 02).
+
+    JOB은 1번 문항이 문장 1~2, 2번 문항이 문장 3~6이다.
+    """
+    assert sentence_items(JOB.cover_letter_items) == [1, 1, 2, 2, 2, 2]
+    assert len(sentence_items(JOB.cover_letter_items)) == len(SENTENCES)
+
+
 def test_messages_number_sentences_with_company_and_job() -> None:
     messages = build_claim_messages(JOB, SENTENCES)
 
@@ -71,6 +90,15 @@ def test_messages_number_sentences_with_company_and_job() -> None:
     assert user.startswith("회사: ○○전자\n직무: 백엔드 개발자\n\n[자기소개서 문장]\n")
     assert "[1] 지원 동기\n[2] 저는 대용량" in user
     assert user.endswith("[6] 팀원 4명과 장애 대응 절차를 정리했습니다.")
+
+
+def test_system_lists_twelve_talent_criteria_for_talent_criteria_field() -> None:
+    """주장마다 인재상 기준 12개 중 드러난 기준 이름 0~2개를 담게 한다(AI 명세 2장 STEP 01)."""
+    system = build_claim_messages(JOB, SENTENCES)[0]["content"]
+
+    assert "- talentCriteria: 아래 인재상 기준 중 그 주장에 드러난 기준 이름 0~2개" in system
+    assert f"[인재상 기준]\n{criteria_lines(TALENT_CRITERIA)}" in system
+    assert '"talentCriteria": [str]' in system
 
 
 def test_parses_claims_and_assigns_ids_in_order() -> None:
@@ -86,6 +114,19 @@ def test_parses_claims_and_assigns_ids_in_order() -> None:
         Claim("c1", "주문 조회 응답 시간을 40% 줄였다", ClaimType.NUMBER, 4),
         Claim("c2", "캐시 계층을 설계했다", ClaimType.EXPERIENCE, 5),
     )
+
+
+def test_parses_talent_criteria_of_each_claim() -> None:
+    content = {
+        "claims": [
+            claim("주문 조회 응답 시간을 40% 줄였다", "NUMBER", 4, ["실행·성과", "전문성·성장"]),
+            claim("캐시 계층을 설계했다", "EXPERIENCE", 5, []),
+        ]
+    }
+
+    claims = parse_claims(content, SENTENCES)
+
+    assert [c.talent_criteria for c in claims] == [("실행·성과", "전문성·성장"), ()]
 
 
 @pytest.mark.parametrize(
@@ -110,6 +151,26 @@ def test_parses_claims_and_assigns_ids_in_order() -> None:
 def test_broken_structure_is_output_error(content: dict[str, Any]) -> None:
     with pytest.raises(PlanOutputError):
         parse_claims(content, SENTENCES)
+
+
+@pytest.mark.parametrize(
+    "talent_criteria",
+    [
+        None,
+        "실행·성과",
+        ["실행"],
+        ["실행·성과", "실행·성과"],
+        ["실행·성과", "전문성·성장", "협력·소통"],
+        [1],
+    ],
+)
+def test_wrong_talent_criteria_is_output_error(talent_criteria: Any) -> None:
+    """기준 12개에 없는 이름, 중복, 3개 이상은 판정 값이 틀린 출력이다(AI 명세 2장·5장)."""
+    item = {"text": "캐시 계층을 설계했다", "type": "EXPERIENCE", "sentenceNo": 5}
+    if talent_criteria is not None:
+        item["talentCriteria"] = talent_criteria
+    with pytest.raises(PlanOutputError, match="talentCriteria"):
+        parse_claims({"claims": [item]}, SENTENCES)
 
 
 def test_last_sentence_number_is_in_range() -> None:

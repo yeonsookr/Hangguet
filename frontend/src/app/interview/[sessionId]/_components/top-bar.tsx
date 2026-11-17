@@ -1,9 +1,9 @@
 "use client";
 
-import { motion } from "motion/react";
 import Image from "next/image";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
+import { ProgressBar } from "@/components/progress-bar";
 import { useOnline } from "@/components/use-online";
 
 import { hasDuckCall } from "@/lib/interview/duck-call";
@@ -34,19 +34,25 @@ export function TopBar({
   session,
   question,
   uiHidden = false,
-}: {
+  center,
+}: Readonly<{
   session: SessionResponse;
   /** 화면 숨기기(눈 버튼) 중: [면접 종료]만 남긴다(사용자 요청 2026-10-27) */
   uiHidden?: boolean;
   /** 5.5 지금 질문. 다음 질문을 기다리는 중이면 null */
   question: CurrentQuestion | null;
-}) {
+  /** 가운데 진행 알약 안 내용. 그룹 면접방은 '질문 n / 5' · 경과 시간 대신 차례 · 남은 시간을 둔다(사용자 결정 2026-11-12) */
+  center?: ReactNode;
+}>) {
   const openEnd = useInterviewStore((state) => state.openEnd);
   const online = useOnline();
   const persona = PERSONAS.find((info) => info.persona === session.persona);
   const mark = MARK[session.persona];
-  // 질문을 기다리는 동안(currentQuestion 없음)은 마지막으로 답한 질문 번호를 둔다.
-  const seq = Math.min(TOTAL_QUESTIONS, question?.seq ?? session.answeredCount);
+  // 질문을 기다리는 동안(currentQuestion 없음)은 마지막으로 답한 질문 번호를 둔다. 답한 직후에는 5.2 answeredCount가
+  // 아직 그 답을 세지 않아 하나 적으므로, 직전에 보이던 질문 번호를 기억해 두고 둘 중 큰 값을 쓴다(뒤로 가지 않게).
+  const [shownSeq, setShownSeq] = useState(question?.seq ?? session.answeredCount);
+  if (question && question.seq !== shownSeq) setShownSeq(question.seq);
+  const seq = Math.min(TOTAL_QUESTIONS, question?.seq ?? Math.max(shownSeq, session.answeredCount));
 
   return (
     // 좁은 화면에서는 진행 표시가 두 번째 줄로 내려간다(Figma는 1440 폭 한 장뿐이다).
@@ -72,12 +78,16 @@ export function TopBar({
       <div
         className={`${pill} order-last h-11 w-full justify-center gap-3.5 px-[18px] md:absolute md:top-5 md:left-1/2 md:order-none md:w-[360px] md:-translate-x-1/2 ${uiHidden ? "invisible" : ""}`}
       >
-        <ProgressPill seq={seq} />
-        <Elapsed
-          seconds={session.elapsedSeconds}
-          // 연결이 끊긴 동안은 멈춘다(웹 Swagger elapsedSeconds: 연결이 끊겨 멈춘 시간은 빠진다).
-          running={session.status === "IN_PROGRESS" && online}
-        />
+        {center ?? (
+          <>
+            <ProgressPill seq={seq} />
+            <Elapsed
+              seconds={session.elapsedSeconds}
+              // 연결이 끊긴 동안은 멈춘다(웹 Swagger elapsedSeconds: 연결이 끊겨 멈춘 시간은 빠진다).
+              running={session.status === "IN_PROGRESS" && online}
+            />
+          </>
+        )}
       </div>
 
       <button
@@ -96,33 +106,26 @@ export function TopBar({
 }
 
 /** '질문 3 / 5'와 진행 막대. 질문이 바뀌면 막대가 늘어난다. */
-function ProgressPill({ seq }: { seq: number }) {
+function ProgressPill({ seq }: Readonly<{ seq: number }>) {
   return (
     <>
       <span className="text-[15px] leading-normal font-bold whitespace-nowrap text-white">
         질문 {seq} / {TOTAL_QUESTIONS}
       </span>
-      <span
-        role="progressbar"
-        aria-label="질문 진행"
-        aria-valuemin={0}
-        aria-valuemax={TOTAL_QUESTIONS}
-        aria-valuenow={seq}
-        className="relative h-1 w-[120px] shrink-0 overflow-hidden rounded-full bg-white/20"
-      >
-        <motion.span
-          className="absolute inset-y-0 left-0 rounded-full bg-brand"
-          initial={false}
-          animate={{ width: `${(seq / TOTAL_QUESTIONS) * 100}%` }}
-          transition={{ duration: 0.4, ease: "easeOut" }}
-        />
-      </span>
+      <ProgressBar
+        label="질문 진행"
+        value={seq}
+        max={TOTAL_QUESTIONS}
+        duration={0.4}
+        className="h-1 w-[120px] shrink-0 bg-white/20"
+        fillClassName="bg-brand"
+      />
     </>
   );
 }
 
 /** 면접 경과 시간. 5.2 elapsedSeconds에서 시작해 면접 중(IN_PROGRESS)이고 연결돼 있을 때만 1초마다 는다. */
-function Elapsed({ seconds, running }: { seconds: number; running: boolean }) {
+function Elapsed({ seconds, running }: Readonly<{ seconds: number; running: boolean }>) {
   // 다시 그려 5.2 값이 바뀌면 그 값에서 다시 센다.
   const [base, setBase] = useState(seconds);
   const [extra, setExtra] = useState(0);

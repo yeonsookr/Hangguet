@@ -14,35 +14,43 @@ from app.common.results import KST, RESULT_QUEUE_KEY, ResultPublisher, ResultPub
 from app.common.settings import SettingsError, load_settings
 from app.common.versions import REGISTRY, VersionKind
 from app.interview.plan.job import (
+    GROUP_PROMPT_VERSION,
     PLAN_TIMEOUT_SECONDS,
     PROMPT_VERSION,
     PlanJobHandler,
     gms_plan_chat,
+    question_json,
     register_plan_handler,
 )
+from app.interview.plan.questions import Question, build_question_messages
 from app.worker.dispatch import Dispatcher, DispatchResult
 from app.worker.main import lazy_gms_client
+from app.worker.messages import Claim, ClaimType
 from tests.common.test_results import FakeRedis
 from tests.interview.plan.fakes import JOB, JOB_ID, FakeChat, question
 
 NOW = datetime(2026, 10, 22, 14, 3, 12, tzinfo=KST)
 CLAIMS = {
     "claims": [
-        {"text": "주문 조회 응답 시간을 40% 줄였다", "type": "NUMBER", "sentenceNo": 4},
-        {"text": "캐시 계층을 설계했다", "type": "EXPERIENCE", "sentenceNo": 5},
+        {
+            "text": "주문 조회 응답 시간을 40% 줄였다",
+            "type": "NUMBER",
+            "sentenceNo": 4,
+            "talentCriteria": ["실행·성과"],
+        },
+        {
+            "text": "캐시 계층을 설계했다",
+            "type": "EXPERIENCE",
+            "sentenceNo": 5,
+            "talentCriteria": ["전문성·성장"],
+        },
     ]
 }
-# 개발자 면접관 기준이 드러난 주장(AI 명세 2장)
-TARGETS = [
-    {"claimId": "c1", "criterion": "실행·성과", "evidence": "40% 줄였다"},
-    {"claimId": "c2", "criterion": "전문성·성장", "evidence": "캐시 계층을 설계했다"},
-]
 QUESTIONS = {
-    "targetClaims": TARGETS,
     "questions": [question(seq, "c2" if seq % 2 == 0 else "c1") for seq in range(1, 6)],
 }
 BROKEN_CLAIMS: dict[str, Any] = {"claims": []}
-FOUR_QUESTIONS = {"targetClaims": TARGETS, "questions": [question(seq) for seq in range(1, 5)]}
+FOUR_QUESTIONS = {"questions": [question(seq) for seq in range(1, 5)]}
 
 
 def make(
@@ -85,22 +93,150 @@ def test_publishes_progress_then_completed_plan() -> None:
                     "text": "주문 조회 응답 시간을 40% 줄였다",
                     "type": "NUMBER",
                     "sentenceNo": 4,
+                    "talentCriteria": ["실행·성과"],
                 },
-                {"id": "c2", "text": "캐시 계층을 설계했다", "type": "EXPERIENCE", "sentenceNo": 5},
+                {
+                    "id": "c2",
+                    "text": "캐시 계층을 설계했다",
+                    "type": "EXPERIENCE",
+                    "sentenceNo": 5,
+                    "talentCriteria": ["전문성·성장"],
+                },
             ],
             "questions": [
                 {
                     "seq": seq,
                     "content": f"{seq}번 질문의 근거는 무엇인가?",
                     "criteria": "원인 분석 · 수치 근거",
+                    "claimIds": ["c2" if seq % 2 == 0 else "c1"],
                     "claimId": "c2" if seq % 2 == 0 else "c1",
+                    "companyItem": None,
                 }
                 for seq in range(1, 6)
             ],
-            "promptVersion": "plan-v5",
+            "promptVersion": "plan-v9",
             "modelVersion": "gms-served",
         },
     ]
+
+
+def test_completed_plan_has_linked_company_item_as_card_entry() -> None:
+    """질문에 연결한 회사 항목은 카드 칸 이름과 카드 항목의 칸을 그대로 담는다(AI 명세 2장)."""
+    entry = {
+        "summary": "해외 결제 확대",
+        "quote": "해외 결제 서비스를 확대할 계획이다",
+        "source": "사업보고서",
+        "ncs_subcategories": ["응용SW엔지니어링"],
+    }
+    linked = {
+        "questions": [
+            {**q, "companyItem": "co1"} if q["seq"] == 1 else q for q in QUESTIONS["questions"]
+        ]
+    }
+    run, redis = make(FakeChat([CLAIMS, linked]))
+
+    run(replace(JOB, company_card={"direction": [entry]}))
+
+    questions = pushed(redis)[1]["questions"]
+    assert questions[0]["companyItem"] == {"section": "direction", **entry}
+    assert [q["companyItem"] for q in questions[1:]] == [None] * 4
+
+
+def test_question_json_without_items_has_no_company_item() -> None:
+    """회사 항목을 전달하지 않은 호출은 연결 번호가 있어도 companyItem이 null이다."""
+    question = Question(1, "질문", "기준", ("c1",), "co1")
+
+    assert question_json(question)["companyItem"] is None
+
+
+def test_question_json_has_all_claim_ids_and_first_as_claim_id() -> None:
+    """근거 주장 id를 모두 담고, claimIds로 변경하기 전의 BE도 읽도록 첫 id를 claimId에 담는다
+    (AI 명세 2장 전환 호환).
+    """
+    question = Question(1, "질문", "기준", ("c2", "c1"))
+
+    assert {k: question_json(question)[k] for k in ("claimIds", "claimId")} == {
+        "claimIds": ["c2", "c1"],
+        "claimId": "c2",
+    }
+
+
+def test_completed_plan_keeps_claims_not_passed_to_question_generation() -> None:
+    """결과에는 질문 생성에 전달하지 않은 주장도 모두 담는다(AI 명세 2장).
+
+    결과 생성(EVALUATE)이 면접 계획의 주장 전체로 자기소개서를 대조하기 때문이다.
+    """
+    claims = {
+        "claims": [
+            CLAIMS["claims"][0],
+            {**CLAIMS["claims"][1], "talentCriteria": ["협력·소통"]},
+        ]
+    }
+    chat = FakeChat([claims, {"questions": [question(seq, "c1") for seq in range(1, 6)]}])
+    run, redis = make(chat)
+
+    run(JOB)
+
+    assert "c2 " not in chat.calls[1][1]["content"]
+    assert [c["id"] for c in pushed(redis)[-1]["claims"]] == ["c1", "c2"]
+
+
+# 개인 면접은 지원서에 저장된 주장을 수신한다(AI 명세 2장 STEP 01)
+STORED_CLAIMS = (
+    Claim("c1", "주문 조회 응답 시간을 40% 줄였다", ClaimType.NUMBER, 4, ("실행·성과",)),
+    Claim("c2", "팀원과 갈등을 조율했다", ClaimType.EXPERIENCE, 6, ("협력·소통",)),
+)
+STORED_JOB = replace(JOB, claims=STORED_CLAIMS)
+
+
+def test_stored_claims_skip_extraction_and_progress_first() -> None:
+    """저장된 주장으로 질문만 생성하고, 주장이 준비된 시점이므로 시작할 때 진행률 50을 전송한다."""
+    chat = FakeChat([{"questions": [question(seq, "c1") for seq in range(1, 6)]}])
+    run, redis = make(chat)
+
+    run(STORED_JOB)
+
+    assert len(chat.calls) == 1
+    assert chat.calls[0] == build_question_messages(STORED_JOB, STORED_CLAIMS[:1])
+    messages = pushed(redis)
+    assert [m["type"] for m in messages] == ["plan.progress", "plan.completed"]
+    assert messages[0]["progress"] == 50
+
+
+def test_completed_plan_returns_stored_claims_as_received() -> None:
+    chat = FakeChat([{"questions": [question(seq, "c1") for seq in range(1, 6)]}])
+    run, redis = make(chat)
+
+    run(STORED_JOB)
+
+    assert pushed(redis)[-1]["claims"] == [
+        {
+            "id": "c1",
+            "text": "주문 조회 응답 시간을 40% 줄였다",
+            "type": "NUMBER",
+            "sentenceNo": 4,
+            "talentCriteria": ["실행·성과"],
+        },
+        {
+            "id": "c2",
+            "text": "팀원과 갈등을 조율했다",
+            "type": "EXPERIENCE",
+            "sentenceNo": 6,
+            "talentCriteria": ["협력·소통"],
+        },
+    ]
+
+
+def test_stored_claims_job_sends_progress_before_timing_out() -> None:
+    """진행률 50은 주장이 준비된 시점이므로 GMS를 호출하기 전 마감이 지나도 먼저 전송한다."""
+    chat = FakeChat([{"questions": [question(seq, "c1") for seq in range(1, 6)]}])
+    late = STORED_JOB.requested_at.timestamp() + PLAN_TIMEOUT_SECONDS + 1
+    run, redis = make(chat, clock=lambda: late)
+
+    run(STORED_JOB)
+
+    assert chat.calls == []
+    assert [m["type"] for m in pushed(redis)] == ["plan.progress", "plan.failed"]
 
 
 def test_model_version_is_question_step_model() -> None:
@@ -298,7 +434,21 @@ def test_registered_as_plan_handler() -> None:
 
 
 def test_prompt_version_is_registered() -> None:
-    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v5"
+    assert REGISTRY.require(VersionKind.PROMPT, PROMPT_VERSION) == "plan-v9"
+    assert REGISTRY.require(VersionKind.PROMPT, GROUP_PROMPT_VERSION) == "plan-group-v2"
+
+
+def test_group_plan_has_two_questions_and_group_prompt_version() -> None:
+    """그룹 면접(questionCount 2)은 질문 2개를 담고 그룹 프롬프트 버전을 기록한다(AI 명세 2장)."""
+    two = {"questions": [question(seq) for seq in (1, 2)]}
+    run, redis = make(FakeChat([CLAIMS, two]))
+
+    run(replace(JOB, question_count=2))
+
+    completed = pushed(redis)[-1]
+    assert completed["type"] == "plan.completed"
+    assert [q["seq"] for q in completed["questions"]] == [1, 2]
+    assert completed["promptVersion"] == "plan-group-v2"
 
 
 def test_plan_chat_checks_gms_settings_on_call() -> None:

@@ -2,7 +2,7 @@
 
 > API 계약은 백엔드(`backend/`)의 Swagger(`/docs`)와 [API 명세](API-명세.md)가 기준이다(1.x~9.x 모두 구현). Swagger는 API별 요청·응답을, 명세 문서는 공통 규약·업무 규칙·보류 목록을 담는다. 이 문서는 그 API를 **어떻게 구현하는지**를 적는다.
 > 표기: **[결정]** 팀에서 정한 것 · **[제안]** 이 문서가 제안하는 것(확정 전) · **[미정]** 보류 목록([API 명세 4장](API-명세.md#4-보류--확인-필요-b) B-번호)
-> 그룹 면접(AI 면접관 1명 · 지원자 2~3명)은 아직 구현 전이라 [그룹 면접 설계](그룹면접-설계.md)에 따로 둔다. 구현하면 이 문서의 해당 장으로 옮긴다.
+> 그룹 면접(AI 면접관 1명 · 지원자 2~3명)은 구현했고(S15P31A301-369), 설계와 구현 상태는 [그룹 면접 설계](그룹면접-설계.md)에 따로 둔다. 이 문서에는 개인 면접과 함께 쓰는 부분(5장 처리 흐름 · 잠금 · 녹화 위치)만 적는다.
 
 ## 1. 범위 · 스택
 
@@ -33,12 +33,13 @@
 com.ssafy.a301
 ├─ auth
 │  ├─ controller   AuthController
-│  ├─ service      AuthService, SocialAuthService(소셜 로그인·가입, 1.6 · 1.7)
+│  ├─ service      AuthService, SocialAuthService(소셜 로그인·가입, 1.6 · 1.7), PasswordResetService(비밀번호 찾기, 1.8 · 1.9)
 │  ├─ dto          회원가입·로그인·재발급 등의 요청·응답 record(각각 별도 파일)
 │  ├─ jwt          AccessTokens, AuthProperties, JwtSupport(서명 키·만료 판정·401 응답, 회원·관리자 체인 공용)
 │  ├─ oauth        SocialLoginClient · KakaoLoginClient · GoogleLoginClient(인가 코드 → 제공자 회원 정보), SocialProfile, OAuthProperties
-│  ├─ repository   RefreshTokenStore, RedisRefreshTokenStore, SocialSignupStore, RedisSocialSignupStore
-│  └─ config       SecurityConfig, OAuthConfig
+│  ├─ reset        PasswordResetMailer(재설정 링크 메일, Gmail SMTP), PasswordResetProperties
+│  ├─ repository   RefreshTokenStore, RedisRefreshTokenStore, SocialSignupStore, RedisSocialSignupStore, LoginAttemptStore, RedisLoginAttemptStore, PasswordResetTokenStore, RedisPasswordResetTokenStore
+│  └─ config       SecurityConfig, OAuthConfig, PasswordResetConfig
 ├─ user
 │  ├─ controller   UserController, SocialAccountController(2.12 · 2.13)
 │  ├─ service      UserService, PasswordChangeService(비밀번호 변경 · 기록 · 다른 기기 로그아웃, 2.3 · 9.10), SocialAccountService(이메일 회원의 카카오 연결 · 해제)
@@ -152,20 +153,22 @@ com.ssafy.a301
 
 | 엔티티 | 테이블 | 연관 | 비고 |
 |---|---|---|---|
-| `User` | `users` | - | 탈퇴는 soft delete: `deleted_at`만 기록하고 행·관련 데이터·파일은 남긴 채 조회에서 제외. 이메일은 **탈퇴하지 않은 회원끼리만** 중복 불가(부분 UNIQUE 인덱스). 저장할 때 소문자로 바꾸고, 가입 전 확인·로그인은 대소문자를 구분하지 않고 찾는다(`lower(email)` 인덱스, V7). 대소문자 무시 중복은 코드가 막는다. 기존 데이터에 대소문자만 다른 이메일이 있어도 배포가 실패하지 않도록 DB 유일 제약은 걸지 않았다 **[결정]**. 소셜 회원은 `password_hash`가 null(V12) |
+| `User` | `users` | - | 탈퇴는 soft delete: `deleted_at`만 기록하고 행·관련 데이터·파일은 남긴 채 조회에서 제외. 이메일은 **탈퇴하지 않은 회원끼리만** 중복 불가(부분 UNIQUE 인덱스). 저장할 때 소문자로 바꾸고, 가입 전 확인·로그인은 대소문자를 구분하지 않고 찾는다(`lower(email)` 인덱스, V7). 대소문자 무시 중복은 코드가 막는다. 기존 데이터에 대소문자만 다른 이메일이 있어도 배포가 실패하지 않도록 DB 유일 제약은 걸지 않았다 **[결정]**. 소셜 회원은 `password_hash`가 null(V12). `password_changed_at`은 마지막 비밀번호 변경 시각으로, 이보다 먼저 발급된 액세스 토큰을 거절한다(V24, 바꾼 적 없으면 null) |
 | `UserAgreement` | `user_agreements` | N:1 User | 가입 시 TERMS·PRIVACY·RECORDING 3개 모두 기록 **[결정]** |
 | `Application` | `applications` | N:1 User | 저장해 두고 재사용. 수정 API는 없다. 삭제는 soft delete: `deleted_at`만 기록하고 4.2 · 4.3 · 4.5 · 4.6 · 5.1에서 없는 지원서로 다룬다. 면접에 쓴 지원서도 지울 수 있고, 그 지원서로 본 면접 · 결과 · 다시보기는 그대로 남는다(V13) **[결정]** |
 | `CoverLetterItem` | `cover_letter_items` | N:1 Application | 자기소개서 문항. 지원서를 저장할 때 함께 만들고 바꾸지 않는다. `item_order`는 1부터, 지원서당 최대 5개(CHECK `ck_cover_letter_items_item_order`), `(application_id, item_order)` UNIQUE(`uk_cover_letter_items_application_order`). 질문은 DB `VARCHAR(255)`, 답변은 DB `TEXT`라 20,000자 상한은 요청 검증(4.1)에서만 막는다(V13). V13 전에 있던 지원서는 글 전체를 1번 문항(질문 '자기소개서')의 답변으로 옮겼다 |
+| `ApplicationClaim` | `application_claims` | N:1 Application | 지원서 자기소개서에서 추출한 주장 하나(AI 명세 2장). 지원서를 저장(4.1)한 뒤 요청한 주장 추출 결과 `claims.extracted`를, 그 지원서에 저장된 주장이 없을 때만 주장마다 한 행으로 저장하고 변경하지 않는다. 주장의 `text`·`type`·`sentenceNo`·`talentCriteria`와 결과의 `promptVersion`·`modelVersion`을 저장한다. 같은 지원서의 개인 면접 질문 생성에 사용한다. 그룹 면접은 저장하지도 사용하지도 않는다 |
 | `UserSocialAccount` | `user_social_accounts` | N:1 User | 소셜 계정 연결(V12). 제공자(`provider`)와 제공자 회원 번호(`provider_user_id`)로 회원을 찾는다. 탈퇴하지 않은 연결끼리만 중복 불가(부분 UNIQUE 인덱스, `withdrawn_at IS NULL`). 회원이 탈퇴하면 `withdrawn_at`을 기록해 같은 소셜 계정으로 다시 가입할 수 있다(이메일과 같음). 회원마다 탈퇴하지 않은 연결은 하나다: 소셜 회원은 가입한 계정, 이메일 회원은 직접 연결한 계정(2.12). DB도 부분 UNIQUE 인덱스(`user_id`, V16)로 막는다. 이메일 회원이 연결을 끊으면(2.13) 행을 지운다. 로그인에 쓴 제공자 토큰은 저장하지 않는다 **[결정]** |
 | `PracticeAlarm` | `practice_alarms` | 1:1 User(PK `user_id`) | 카카오톡 연습 알림(V14). 알림 시각(`alarm_time`, 분 단위, 기본 21:00)은 끈 뒤에도 남고, 켜져 있을 때만 카카오 토큰(액세스 · 리프레시, 암호화)과 만료 시각이 있다(넷이 함께 있거나 함께 없음, CHECK). `last_sent_on`(한국 날짜)으로 하루 한 번만 보낸다. 회원이 탈퇴하면 행을 지운다 |
 | `InterviewSession` | `interview_sessions` | N:1 User, N:1 Application, N:1 CompanyCard(null 가능) | 상태 전이는 엔티티 메서드로만(4장). `company_card_id`(V15)는 면접을 만들 때 지원서 회사명으로 찾은 회사 카드이고 바꾸지 않는다(5.1). 못 찾으면 null. `headline`(30자, V11)은 결과 화면 맨 위 한 줄 총평, `summary`는 성장 리뷰의 다음에 해볼 것(그날 이 면접까지의 누적 요약). V11 전에 끝난 면접은 `headline`이 없다(화면은 그 줄을 그리지 않는다) |
 | `InterviewQuestion` | `interview_questions` | N:1 Session | **질문을 낸 시점에 행 생성** **[결정]**. 낸 시점 = AI 에이전트가 그 질문을 말하기 시작한 때(결과 메시지 `question.started`의 `startedAt`을 `created_at`으로, 엔티티가 직접 정함) **[결정]**. `(session_id, seq)` UNIQUE. `content`·`criteria`·`prompt_version`·`model_version`은 `question.started`로 받은 실제 출제 질문의 값이다. 채점 기준 · 버전 컬럼은 V18에서 더했고, V18 전 행의 `criteria`는 그 면접 플랜의 같은 seq 기준으로 채웠다. 2·4·5번은 꼬리질문이라 플랜과 다를 수 있으므로 채점·결과·다시보기는 플랜이 아니라 이 행의 글과 채점 기준을 사용한다(AI 명세 2.2). 버전은 꼬리질문만 있고 그 밖에는 null |
-| `AiJob` | `ai_job_outbox` | - | AI 작업 Outbox(5.0). id = 메시지의 `jobId`(UUID). 보낸 기록 로그라 면접·답변에 외래키 없음. 큐에 보내면 `published_at` |
-| `InterviewPlan` | `interview_plans` | 1:1 Session(PK 공유) | 질문 5개·질문별 채점 기준·주장(JSONB)·버전. BE가 결과 메시지 `plan.completed`를 받아 면접당 한 번 저장하고 바꾸지 않는다(`claims`는 `PlanClaim`, 질문은 `PlanQuestion`). V13 전에 만든 플랜의 `claims` `sentenceNo`는 문항으로 옮기기 전 자기소개서 글 하나로 센 번호라, 옮기며 붙은 질문 줄('자기소개서')만큼 지금 문항 글의 번호와 어긋난다 |
+| `AiJob` | `ai_job_outbox` | - | AI 작업 Outbox(5.0). id = 메시지의 `jobId`(UUID). 면접 작업은 `session_id`, 주장 추출(EXTRACT_CLAIMS)은 지원서 단위라 `application_id`만 값이 있다(V31, CHECK). 보낸 기록 로그라 면접·답변·지원서에 외래키 없음. 큐에 보내면 `published_at` |
+| `InterviewPlan` | `interview_plans` | 1:1 Session(PK 공유) | 질문 5개·질문별 채점 기준·질문별 연결 회사 항목·주장(JSONB)·버전. 면접당 한 번 저장하고 변경하지 않는다(`claims`는 `PlanClaim`, 질문은 `PlanQuestion`). 개인 면접은 질문 보관함에서 배정한 질문 5개와 지원서 주장으로, 그룹 면접은 결과 메시지 `plan.completed`의 질문과 주장으로 저장한다(AI 명세 2장). V13 전에 만든 플랜의 `claims` `sentenceNo`는 문항으로 옮기기 전 자기소개서 글 하나로 센 번호라, 옮기며 붙은 질문 줄('자기소개서')만큼 지금 문항 글의 번호와 어긋난다 |
+| `QuestionPoolItem` | `question_pool_items` | N:1 Application | 질문 보관함의 질문 하나(AI 명세 2장). 보관함은 지원서·면접관(`persona`)마다 하나다. `plan.completed`로 수신한 개인 면접 질문의 `content`·`criteria`·`claimIds`·`companyItem`과 그 결과의 `promptVersion`·`modelVersion`을 질문마다 한 행으로 저장하고, 같은 결과를 두 번 수신해도 한 번만 저장한다. 그룹 면접의 질문은 저장하지 않는다. 배정 순서를 정하기 위해 저장 순서를 남기고, `question.started`로 실제로 출제한 질문은 사용 처리해 다시 배정하지 않는다. 폐기 기준(연결한 최근 이슈의 기사 날짜 30일 경과, 연결 항목이 최신 카드에 없음, 다른 프롬프트 버전)에 맞는 질문은 폐기한다 |
 | `Answer` | `answers` | 1:1 Question | `question_id` UNIQUE. 점수·피드백은 결과 생성 때 채움. `tokens`(JSONB, 화상 확정 토큰)·`speech`(JSONB, 말끝 흐림·억양 폭, 다시보기 타임라인용 `trailingOffAtMs`·`impressions`)·`started_at`(듣기 시작한 시각, `answerStartedAt`)은 `answer.completed`로 받아 저장(V4 마이그레이션). `evaluation`(JSONB, 채점 판정)은 `answer.scored`(비어 있을 때만)·`evaluation.completed`(확정본)로 받아 저장한다. 덮어쓰기 규칙은 [AI 명세](AI-명세.md) 1.4 |
-| `Recording` | `recordings` | N:1 Session, N:1 Answer(null 가능) | 화상만. Egress 원본 트랙(BE가 녹화를 시작할 때 위치를 정함)과 합친 mp4(`SESSION_VIDEO`). 합친 mp4 행은 5.8에서 `status` `MERGING`으로 만들고 `recording.merged`로 `READY`, `recording.mergeFailed`로 `FAILED`가 된다(V10). 위치는 원본 `recordings/raw/{sessionId}/`, 합친 mp4 `recordings/{sessionId}.mp4`(`Recording.rawPrefix`·`sessionVideoKey`, AI 명세 7장). 원본 트랙을 행으로 남길지 **[제안]**, 답변별 음성 **[미정]**(API 명세 B-19). `object_key` UNIQUE. 합친 mp4 행에 `recording.merged`의 `recordingStartedAt`(합친 영상의 0초에 해당하는 시각, AI 명세 7장)을 저장한다(V19, `recording_started_at`). V19 전에 합친 녹화는 null이다 |
+| `Recording` | `recordings` | N:1 Session, N:1 Answer(null 가능) | 화상만. Egress 원본 트랙(BE가 녹화를 시작할 때 위치를 정함)과 합친 mp4(`SESSION_VIDEO`). 합친 mp4 행은 5.8에서 `status` `MERGING`으로 만들고 `recording.merged`로 `READY`, `recording.mergeFailed`로 `FAILED`가 된다(V10). 위치는 원본 `recordings/raw/{sessionId}/{startedAtMs}/`(시작 시도별, 5.6), 합친 mp4 `recordings/{sessionId}.mp4`(`Recording.rawPrefix`·`sessionVideoKey`, AI 명세 7장). 원본 트랙을 행으로 남길지 **[제안]**, 답변별 음성 **[미정]**(API 명세 B-19). `object_key` UNIQUE. 합친 mp4 행에 `recording.merged`의 `recordingStartedAt`(합친 영상의 0초에 해당하는 시각, AI 명세 7장)을 저장한다(V19, `recording_started_at`). V19 전에 합친 녹화는 null이다. 다시 합치기(API 명세 6.5)는 행을 `MERGING`으로 되돌리고 다시 합친 횟수(`merge_retry_count`, 최대 3) · 요청 시각(`merge_requested_at`) · 기다리는 작업 id(`merge_job_id`)를 남긴다(V29) |
 | `SessionScore` | `session_scores` | N:1 Session | `(session_id, criterion)` UNIQUE. 기준 4개 |
-| `Company` · `CompanyAlias` · `CompanyCard` · `CompanyCardImport` | `companies` · `company_aliases` · `company_cards` · `company_card_imports` | Alias · Card N:1 Company | 회사 카드(V15). 카드 JSON은 해석하지 않고 JSONB로 두며 회사당 최신 카드(`is_current`)는 하나다. 적재 · 보관 규칙은 [회사 카드 ERD](ERD-회사카드.md) |
+| `Company` · `CompanyAlias` · `CompanyCard` · `CompanyCardImport` | `companies` · `company_aliases` · `company_cards` · `company_card_imports` | Alias · Card N:1 Company | 회사 카드(V15). 카드 JSON은 JSONB로 저장하고 질문 보관함 폐기(AI 명세 2장)에 필요한 칸만 읽으며, 회사당 최신 카드(`is_current`)는 하나다. 적재 · 보관 규칙은 [회사 카드 ERD](ERD-회사카드.md) |
 | `SpeechMetric` | `speech_metrics` | 1:1 Session(PK 공유) | 화상만. `gaze_ratio`는 면접 끝내기(API 명세 5.8)로 받고, 나머지는 답변 음성에서 |
 | `PracticeLog` | `practice_logs` | N:1 User | **연습한 날** 기록(스트릭·달력용). `(user_id, practice_date)` UNIQUE라 날짜당 한 건. 면접은 하루에 여러 번 볼 수 있고 그 기록은 `interview_sessions`에 면접마다 남는다 |
 | `Admin` | `admins` | - | 관리 페이지 계정. 회원과 따로 둔다. 아이디는 삭제하지 않은 관리자끼리만 중복 불가(V5) |
@@ -197,6 +200,7 @@ com.ssafy.a301
 |---|---|---|---|---|
 | `READY` | 5.4 시작 | `IN_PROGRESS` | `start(now)` | 플랜 `READY`(Redis) 아니면 409 `PLAN_NOT_READY` |
 | `IN_PROGRESS` | 결과 메시지 `assignment.rejected` | `START_FAILED` | `failStart()` | 질문 행이 없고, 거절 시각(`occurredAt`)이 시작 시각 이후일 때만. 면접방을 닫는다(5.5) |
+| `IN_PROGRESS` | 결과 메시지 `room.closed` | `ANALYZING`(답변 ≥ 1) · `ABORTED`(답변 0) | `end(now, answeredCount, null)` | 개인 면접이고, 방이 닫힌 시각(`occurredAt`)이 시작 시각 이후일 때만. 끝내기(5.8)와 같이 `SessionEnder`로 끝내고 시선 비율은 비운다. 방은 이미 닫혔다 |
 | `IN_PROGRESS` | 배정 요청을 마친 뒤 15초(임시 값) 동안 면접방에 면접관(`interviewer`) 없음(AI 명세 6.5) | `START_FAILED` | `failStart()` | 질문 행이 없을 때만. 기준 시각은 5.4에서 배정 요청(`CreateDispatch`)이 성공한 시각이다. 면접관 여부는 LiveKit `ListParticipants`로 확인한다. 면접방을 닫는다(5.5) |
 | `IN_PROGRESS` | 지원자(`candidate`) 입장 30초(임시 값) 뒤 질문 행 없음(AI 명세 6.5) | `START_FAILED` | `failStart()` | 입장 시각은 LiveKit `ListParticipants`의 `joinedAt`. 지원자가 입장하지 않았으면 판단하지 않는다. 면접방을 닫는다(5.5) |
 | `START_FAILED` | 5.4 시작 | `IN_PROGRESS` | `start(now)` | `READY`와 같은 조건. 같은 플랜으로 다시 배정하고 시작 시각을 새로 남긴다 |
@@ -211,31 +215,31 @@ com.ssafy.a301
 ## 5. 처리 흐름
 
 ### 5.0 AI 작업 전송 (Outbox) **[결정]**
-1. 업무 트랜잭션 안에서 `AiJobService.enqueue(AiJob.plan/scoreAnswer/evaluate(...))`로 `ai_job_outbox`에 넣는다. 트랜잭션 밖에서 부르면 예외(업무가 롤백되면 작업도 남지 않음)
-2. 커밋 직후 `AiJobPublisher`가 작업 종류에 맞는 Redis 큐(PLAN `ai:jobs:plan`, MERGE_RECORDING `ai:jobs:recording`, 그 밖 `ai:jobs`, AI 명세 1.3)에 `LPUSH`하고 `published_at`을 남긴다. 실패해도 업무 응답은 성공이다
+1. 업무 트랜잭션 안에서 `AiJobService.enqueue(AiJob.plan/extractClaims/scoreAnswer/evaluate(...))`로 `ai_job_outbox`에 넣는다. 트랜잭션 밖에서 부르면 예외(업무가 롤백되면 작업도 남지 않음)
+2. 커밋 직후 `AiJobPublisher`가 작업 종류에 맞는 Redis 큐(PLAN·EXTRACT_CLAIMS `ai:jobs:plan`, MERGE_RECORDING `ai:jobs:recording`, 그 밖 `ai:jobs`, AI 명세 1.3)에 `LPUSH`하고 `published_at`을 남긴다. 실패해도 업무 응답은 성공이다
 3. 보내지 못한 작업은 5초(`ai-job.republish-interval`)마다 다시 보낸다. 행을 `FOR UPDATE SKIP LOCKED`로 잡아 같은 작업을 동시에 두 번 보내지 않는다
 4. 큐에 넣은 뒤 기록에 실패하면 같은 작업이 한 번 더 갈 수 있다. AI는 같은 작업을 두 번 처리해도 되고, 중복 결과는 BE가 결과 큐 처리에서 거른다([AI 명세](AI-명세.md) 1.4)
 5. 작업자는 큐마다 1대이고, `BLMOVE {큐} {큐}:processing`으로 꺼내고 끝나면 처리 중 리스트에서 지운다(AI 쪽 구현)
-6. **메시지에 작업 내용을 담는다**. AI가 DB를 읽지 않으므로 작업 메시지에 자소서·질문·답변 등 필요한 내용을 담는다(형식은 AI 명세 1.3·2~4·7장). Outbox 행은 id만 남기고, `AiJobPublisher`가 보낼 때 `AiJobMessages`로 DB에서 읽어 메시지를 만든다. `requestedAt`은 Outbox 행을 만든 시각(한국 시간)이며 AI도 최대 대기 시간을 여기부터 센다. 화상 답변은 `tokens`·`speech`를 함께 보낸다. 면접·플랜·답변이 없어 만들 수 없는 작업은 다른 작업을 막지 않도록 보낸 것으로 두고 오류 로그를 남긴다. 답변 음성 위치는 B-19가 정해지면 더한다. 녹화 합치기(`MERGE_RECORDING`)는 `rawPrefix`·`objectKey`를 담는다(화상만). PLAN은 면접에 남긴 회사 카드를 `companyCard`로 그대로 담고, 카드가 없으면 넣지 않는다(AI 명세 8장). SCORE_ANSWER·EVALUATE에는 아직 담지 않는다
+6. **메시지에 작업 내용을 담는다**. AI가 DB를 읽지 않으므로 작업 메시지에 자소서·질문·답변 등 필요한 내용을 담는다(형식은 AI 명세 1.3·2~4·7장). Outbox 행은 id만 남기고, `AiJobPublisher`가 보낼 때 `AiJobMessages`로 DB에서 읽어 메시지를 만든다. `requestedAt`은 Outbox 행을 만든 시각(한국 시간)이며 AI도 최대 대기 시간을 여기부터 센다. 화상 답변은 `tokens`·`speech`를 함께 보낸다. 면접·플랜·답변이 없어 만들 수 없는 작업은 다른 작업을 막지 않도록 보낸 것으로 두고 오류 로그를 남긴다. 답변 음성 위치는 B-19가 정해지면 더한다. 녹화 합치기(`MERGE_RECORDING`)는 `rawPrefix`·`objectKey`를 담는다(화상만). PLAN·EVALUATE는 면접에 남긴 회사 카드를 `companyCard`로 그대로 담고, 카드가 없으면 넣지 않는다. 5.9 재생성도 같은 카드를 담는다(AI 명세 8장). SCORE_ANSWER에는 담지 않는다
 
 ### 5.1 면접 만들기 → 플랜 생성 (5.1, 5.3)
-1. 지원서 소유 확인(지원서 행 잠금, 3장) → 지원서 회사명으로 회사 카드 찾기 → `InterviewSession`(READY, 찾은 카드) 저장 → Redis `startPlan`(planStatus GENERATING, planProgress 0) → PLAN 작업 enqueue(5.0). Redis 쓰기는 커밋 전(트랜잭션 안)에 한다. 커밋 뒤에 쓰면 결과(`plan.completed`)가 먼저 처리될 때 GENERATING이 아니라며 버릴 수 있다. 5.3도 같다. 트랜잭션이 되돌려지면 작업은 나가지 않으므로 Redis를 FAILED로 되돌린다(5.3으로 다시 만들 수 있게). 결과 생성 시작(5.8·5.9)도 되돌려지면 시작 시각·작업 id를 지운다(`SessionRuntimeService`)
+1. 지원서 소유 확인(지원서 행 잠금, 3장) → 지원서 회사명으로 회사 카드 찾기 → `InterviewSession`(READY, 찾은 카드) 저장 → 개인 면접은 질문 보관함에서 회사 정보 기준 폐기 대상(AI 명세 2장)을 폐기한 뒤 미사용 질문이 5개 이상이면 질문 5개를 배정해 `interview_plans`를 저장하고 Redis `planStatus=READY`를 기록하며 AI 작업을 요청하지 않는다(AI 명세 2장) → 그 밖에는 Redis `startPlan`(planStatus GENERATING, planProgress 0) → 개인 면접은 지원서 주장이 있으면 PLAN 작업, 없으면 주장 추출 작업(EXTRACT_CLAIMS) enqueue(5.0, PLAN은 `claims.extracted`를 수신한 뒤 등록). Redis `startPlan`은 커밋 전(트랜잭션 안)에 한다. 커밋 뒤에 쓰면 결과(`plan.completed`)가 먼저 처리될 때 GENERATING이 아니라며 폐기할 수 있다. 보관함 질문으로 바로 준비한 READY는 기다릴 결과가 없으므로 커밋 뒤에 기록한다. 5.3도 같다. 트랜잭션이 롤백되면 작업은 나가지 않으므로 Redis를 FAILED로 원복한다(5.3으로 다시 만들 수 있게). 결과 생성 시작(5.8·5.9)도 롤백되면 시작 시각·작업 id를 지운다(`SessionRuntimeService`)
 2. 플랜 생성은 **비동기**(AI 분석 작업자). BE가 결과 메시지 `plan.progress`를 받아 Redis `planProgress`를 갱신한다. 화면은 5.2를 2초마다(임시 값, B-11) 불러 확인한다
-   - 최대 대기 3분(`ai-job.plan-timeout`, B-11 임시 값) **[제안]**: 시작 시각(`planStartedAt`)부터 3분이 지나도 GENERATING이면 5.2 조회 때 FAILED로 바꾼다(AI 명세 5장). 아직 GENERATING일 때만 바꾸고(Lua), 그 사이 플랜 행이 저장됐으면 READY로 본다
-3. `plan.completed` → `interview_plans` 저장, Redis `planStatus=READY` / `plan.failed` → `FAILED`(5.5). GENERATING인데 플랜 행이 이미 있으면(저장 뒤 READY를 남기지 못하고 다시 처리) 새로 저장하지 않고 READY만 남긴다
+   - 최대 대기 3분(`ai-job.plan-timeout`, B-11 임시 값): 시작 시각(`planStartedAt`)부터 3분이 지나도 GENERATING이면 5.2 조회 때 FAILED로 변경한다(AI 명세 5장). 주장 추출을 기다린 면접은 PLAN 작업을 등록할 때 `planStartedAt`을 다시 기록해, AI가 PLAN 작업의 `requestedAt`부터 계산하는 시각과 맞춘다. 아직 GENERATING일 때만 변경하고(Lua), 그 사이 플랜 행이 저장됐으면 READY로 간주한다
+3. `plan.completed` → 개인 면접은 같은 보관함에서 `promptVersion`이 다른 미사용 질문을 폐기하고 수신한 질문을 질문 보관함에 추가하고 미사용 질문 5개를 배정해 배정한 질문과 지원서 주장으로, 그룹 면접은 수신한 질문과 주장으로 `interview_plans` 저장, Redis `planStatus=READY` / `plan.failed` → `FAILED`(5.5). GENERATING인데 플랜 행이 이미 있으면(저장 뒤 READY를 남기지 못하고 다시 처리) 새로 저장하지 않고 READY만 남긴다
 4. 회사 카드는 면접을 만들 때 한 번 찾아 `interview_sessions.company_card_id`에 남긴다. 회사명에서 `(주)`·`㈜`·`주식회사`·`Co., Ltd`·`Corp`·`Inc`·공백·`.` `,` `·` `-`를 지우고 소문자로 바꾼 값(파이프라인 별칭과 같은 규칙, `CompanyCardFinder`)과 같은 별칭의 회사에서 최신 카드를 고른다. 못 찾으면 null이고 질문은 카드 없이 만든다. 5.3 다시 만들기도 면접에 남긴 같은 카드를 쓰고, 그 사이 카드가 갱신돼도 바꾸지 않는다([회사 카드 ERD](ERD-회사카드.md))
-5. 플랜(질문 5개·질문별 채점 기준)은 `interview_plans`에 저장한다(V2 마이그레이션, 형식은 AI 명세 2장). `interview_questions`에는 질문을 낼 때 실제로 출제한 질문(꼬리질문 포함)을 넣는다 **[결정]**(5.2)
+5. 플랜(질문 5개·질문별 채점 기준·질문별 연결 회사 항목)은 `interview_plans`에 저장한다(V2 마이그레이션, 형식은 AI 명세 2장). `interview_questions`에는 실제로 출제한 질문(꼬리질문 포함)을 출제할 때 저장한다(5.2)
 
 ### 5.2 면접 시작 · 질문 출제 (5.4, 5.5, 5.14)
 1. 5.4 한 트랜잭션(면접 행 잠금): (화상) 동시 진행 상한 확인 → `start(now)` → 면접방 열기(5.6) → 입장 토큰을 응답 `room`에 담는다
    - 동시 진행 상한(화상만, `InterviewCapacity`) **[결정]**: 에이전트는 화상 면접의 답변마다 Soniox 실시간 인식 연결을 하나 연다. 연결 한도는 계정당 10개이고 개발 · 운영이 같은 키를 쓰므로 운영 8 · 개발 2로 나눈다(`interview.capacity.max-video`, 환경 변수 `INTERVIEW_MAX_VIDEO`, 기본 8). 진행 중인 화상 면접이 상한 이상이면 503 `INTERVIEW_CAPACITY_FULL`이고 상태는 그대로다. 채팅은 STT를 쓰지 않아 세지 않는다
    - 세는 기준: `IN_PROGRESS`이고 최근 90분(`interview.capacity.count-window`) 안에 시작한 화상 면접. 그룹 참가자의 면접은 그룹마다 하나로 센다(에이전트가 답변자 한 명만 인식, AI 명세 6.7). 지원자가 면접 도중 나가면 에이전트는 STT 연결을 바로 닫지만 면접은 `IN_PROGRESS`로 남으므로, 오래전에 시작한 면접은 세지 않는다. 90분은 가장 긴 화상 면접(그룹 3명 약 60분, 그룹 면접 설계)보다 길게 둔 값이다. 실제 사용 수보다 많게 셀 수는 있어도 적게 세지는 않는다
    - 동시에 들어온 시작이 같은 빈자리로 함께 통과하지 않게, 상한 확인부터 커밋까지 트랜잭션 잠금(`pg_advisory_xact_lock`)을 건다. 그래서 화상 면접 시작(5.4 · 10.7)은 한 번에 하나씩 처리된다(잠금은 방 열기까지 포함해 최대 15초). 이 잠금은 면접 · 그룹 행 잠금 다음에 마지막으로 잡는다(교착 방지)
-   - 방을 만들고(화상이면 트랙 자동 녹화를 켬) AI 에이전트를 배정한다. 배정 정보에 `interview_plans`의 질문 5개·채점 기준과 `currentSeq` 1을 담는다(AI 명세 6.1)
+   - 방을 만들고(화상이면 트랙 자동 녹화를 켬) AI 에이전트를 배정한다. 만들기 전에 같은 이름의 방을 지운다(없으면 그대로, 지우지 못하면 503 `ROOM_UNAVAILABLE`). 다시 시작할 때 이전 시도의 방이 남아 있으면 방 만들기가 그 방(이전 녹화 위치 · 에이전트)을 그대로 사용하기 때문이다. 배정 정보에 `interview_plans`의 질문 5개·채점 기준·연결 회사 항목과 `currentSeq` 1을 담는다(AI 명세 6.1)
    - 질문 행은 만들지 않는다. 응답 `currentQuestion`은 null **[결정]**(API 명세 B-16)
    - 방 만들기·배정이 실패하면 만든 방을 지우고 503 `ROOM_UNAVAILABLE`, 트랜잭션은 롤백해 이전 상태(`READY`·`START_FAILED`)로 둔다 **[결정]**. 방을 연 뒤 커밋이 실패해도 방을 지운다(`TransactionSynchronization`)
    - 외부 호출을 행 잠금 안에서 하는 이유: 같은 면접을 두 번 시작해 방이 둘 생기지 않게 한다. 호출 시간 제한은 호출마다 5초(연결·읽기·전체)라 방 만들기·배정·실패 시 방 지우기까지 최대 15초 잠근다. 멱등 대기(20초)는 이보다 길게 둔다
-2. 질문 행은 에이전트가 질문을 말하기 시작할 때 만든다: 결과 메시지 `question.started`(`seq`, `startedAt`, `content`, `criteria`, `promptVersion`, `modelVersion`) → `InterviewQuestion(seq, content, criteria, prompt_version, model_version, created_at = startedAt)` 저장. 같은 `(session_id, seq)`가 이미 있거나, `startedAt`이 면접 시작 시각보다 이르면(다시 시작하기 전 시도의 질문이 늦게 도착) 폐기한다. 이 `created_at`이 다시보기 마커 기준이다 **[결정]**
+2. 질문 행은 에이전트가 질문을 말하기 시작할 때 만든다: 결과 메시지 `question.started`(`seq`, `startedAt`, `content`, `criteria`, `promptVersion`, `modelVersion`) → `InterviewQuestion(seq, content, criteria, prompt_version, model_version, created_at = startedAt)` 저장. 같은 `(session_id, seq)`가 이미 있거나, `startedAt`이 면접 시작 시각보다 이르면(다시 시작하기 전 시도의 질문이 늦게 도착) 폐기한다. 이 `created_at`이 다시보기 마커 기준이다. 저장한 질문이 질문 보관함 질문이면 사용 처리한다(AI 명세 2장). 보관함에서 배정할 때 면접 계획의 질문마다 그 보관함 질문을 가리키는 값을 남기고, 사용 처리는 `seq`로 면접 계획의 질문을 찾아 그 값으로 한다
 3. 5.5는 답이 없는 마지막 질문 행을 준다. 아직 질문 행이 없으면(시작 직후 포함) 202 `QUESTION_GENERATING`("아직 내지 않음", B-16), 5개에 모두 답했으면 409 `INVALID_SESSION_STATE`
 4. 5.14는 `IN_PROGRESS`일 때 입장 토큰만 새로 만든다(재접속용)
 
@@ -251,7 +255,7 @@ com.ssafy.a301
 1. 5.8 한 트랜잭션: `end()` → true면 `PracticeLog`를 해당 시작일(한국 시간, `started_at` 기준) 처음일 때만 저장
    - 응답의 `leveledUp`: 이번에 `PracticeLog`가 새로 저장됐고, 저장 후 `currentStreak`의 뱃지 구간이 저장 전과 다르면 true(6.1). 저장되지 않았으면(같은 날 두 번째 면접, 답변 0개) false
    - 동시 요청 대비: `INSERT … ON CONFLICT (user_id, practice_date) DO NOTHING`으로 넣는다(`PracticeLogRepository.insertIfAbsent`). 제약 위반 예외를 잡고 계속 진행하면 PostgreSQL에서는 트랜잭션 전체가 실패한다
-   - 답변 ≥1이면 EVALUATE enqueue → Redis `startAnalysis`(analysisStep ORGANIZING_ANSWERS, 시작 시각, 이번 EVALUATE `jobId`). 5.9도 같다. 화상이면 MERGE_RECORDING도 enqueue하고 합친 녹화 행을 `MERGING`으로 저장한다(5.9에서는 다시 하지 않음)
+   - 답변 ≥1이면 EVALUATE enqueue(면접의 `company_card_id` 카드를 `companyCard`로 담고, 없으면 생략. AI 명세 4장) → Redis `startAnalysis`(analysisStep ORGANIZING_ANSWERS, 시작 시각, 이번 EVALUATE `jobId`). 5.9도 같다. 화상이면 MERGE_RECORDING도 enqueue하고 합친 녹화 행을 `MERGING`으로 저장한다(5.9에서는 다시 하지 않음)
    - 커밋 뒤 면접방을 삭제(에이전트 퇴장)하고, 화상이면 Egress 녹화를 멈춘다(5.6)
    - 그룹 세션은 `GroupEndService`가 그룹 행 → 참가자 면접 행 순서로 잠그고 같은 종료 처리(`SessionEnder`)를 한다. 녹화 합치기와 면접방 정리는 그룹 단위로 한다(그룹 면접 설계 6.10)
 2. 결과 생성은 **비동기**: BE가 결과 메시지 `evaluation.progress`를 받아 `analysisStep`을 `ORGANIZING_ANSWERS → SCORING → WRITING_FEEDBACK`으로 Redis에 갱신한다. 화면은 5.2를 2초마다(임시 값, B-11) 불러 확인한다
@@ -272,13 +276,15 @@ com.ssafy.a301
 5. 5.9 재생성 뒤 이전 EVALUATE 결과가 늦게 오면 거른다: 세션별로 마지막으로 보낸 EVALUATE `jobId`를 Redis 진행 상태(`evaluateJobId`)에 두고 다른 `jobId`의 `evaluation.*`는 버린다. 기록이 없으면(만료) `ANALYZING` 조건만으로 거른다
 6. 실패 처리 **[결정]**: DB·Redis 연결 장애, 시간 초과, 잠금 대기처럼 잠시 뒤 될 수 있는 실패만 처리 중 리스트에 두고 5초(`ai-result.retry-delay`)마다 같은 메시지를 다시 처리한다(순서 유지, 장애 동안 메시지를 잃지 않도록 횟수 제한 없음). 그 밖의 실패(JSON이 아님, 모르는 `type`, 필수 필드 없음, 질문 수 틀림, 질문 글·채점 기준 빈 값, DB 제약 위반, 예상하지 못한 오류)는 다시 해도 같으므로 `ai:results:failed`로 옮기고 경고 로그를 남긴다. 처리기가 하나라 한 메시지가 뒤의 모든 결과를 막지 않게 하기 위해서다
 7. 처리기는 BE 하나에 스레드 하나로 순서대로 처리한다. 기동하면 처리 중 리스트에 남은 메시지(지난번에 처리 도중 멈춘 것)부터 처리한다
-8. 받는 결과: `plan.*`·`question.started`·`answer.completed`·`answer.scored`·`evaluation.*`·`recording.*`·`assignment.rejected`
+8. 받는 결과: `plan.*`·`question.started`·`answer.completed`·`answer.scored`·`evaluation.*`·`recording.*`·`assignment.rejected`·`room.closed`
+9. 그룹 면접 에이전트 결과(`question.*` · `answer.completed` · `followup.decided`)는 `ai:results:group`으로 와서 `GroupResultConsumer`가 같은 규칙(처리 중 리스트 `ai:results:group:processing`, 실패 목록 `ai:results:failed`)으로 따로 처리한다. 그룹 행부터 잠그고 지금 차례인지 확인해야 하므로 `ai:results`로 온 그룹 면접의 `question.started` · `answer.completed`는 버린다(그룹 면접 설계 6.5)
 9. `evaluation.completed`(AI 명세 4장): 면접 행을 잠그고 `ANALYZING`·마지막 `jobId`일 때만 한 트랜잭션에서 답변 점수·피드백·`evaluation`(확정본으로 덮어씀)을 쓰고, `session_scores`·`speech_metrics`를 지우고 다시 쓴 뒤 `COMPLETED`·`headline`·`summary`로 바꾼다. `headline`은 30자를 넘으면 자르고, 없으면(이전 AI) 비워 둔다. 커밋 뒤 `analysisStep`을 지운다
    - 실패 목록으로 옮기는 경우: 이 면접의 답변마다 결과가 하나씩이 아님, 기준 4개가 하나씩이 아님, 점수 0~100 밖, 총평·코멘트 255자 초과, 말하기 지표 ±999.99 밖(소수 둘째 자리로 반올림해 저장)
    - 채팅이거나 `speechMetrics`가 null이면 `speech_metrics` 행을 만들지 않는다
 10. `evaluation.failed`: 같은 조건에서 `FAILED`, `analysisStep` 지움. `evaluation.progress`: 같은 조건에서 `analysisStep`만 갱신
-11. `recording.merged`: `objectKey`가 그 면접의 `recordings/{sessionId}.mp4`가 아니면 실패 목록. 화상 면접이면 합친 녹화 행을 `READY`로 변경하고 `recordingStartedAt`(null 가능)을 저장한다(면접 상태와 무관). 이미 `READY`이면 버리고, 행이 없으면(V10 이전에 끝난 면접) `READY`로 만든다. 앞서 `FAILED`였어도 파일이 올라왔으므로 `READY`로 변경한다. `recording.mergeFailed`는 화상 면접의 `MERGING` 행을 `FAILED`로 변경한다(API 명세 6.4 `videoStatus: FAILED`). 이미 `READY`이거나 행이 없으면 버린다
+11. `recording.merged`: `objectKey`가 그 면접의 `recordings/{sessionId}.mp4`가 아니면 실패 목록. 화상 면접이면 합친 녹화 행을 `READY`로 변경하고 `recordingStartedAt`(null 가능)을 저장한다(면접 상태와 무관). 이미 `READY`이면 버리고, 행이 없으면(V10 이전에 끝난 면접) `READY`로 만든다. 앞서 `FAILED`였어도 파일이 올라왔으므로 `READY`로 변경한다. `recording.mergeFailed`는 화상 면접의 `MERGING` 행을 `FAILED`로 변경한다(API 명세 6.4 `videoStatus: FAILED`). 이미 `READY`이거나 행이 없으면 버리고, 다시 합치기(6.5) 뒤 `jobId`가 기다리는 작업(`merge_job_id`)과 다르면 이전 시도의 늦은 실패라 버린다. 두 결과 모두 녹화 행을 잠그고 바꾼다
 12. `assignment.rejected`(AI 명세 1.4): 면접 행을 잠그고 `IN_PROGRESS`이며 질문 행이 없을 때만 `START_FAILED`로 바꾸고 면접방을 지운다. `occurredAt`이 면접 시작 시각보다 이르면(다시 시작하기 전 시도의 거절이 늦게 옴) 버린다. 방은 잠근 채 지운다. 커밋 뒤에 지우면 그 사이 다시 시작(5.4)해 연 방을 지울 수 있기 때문이다. `reason`이 `INVALID_ASSIGNMENT`가 아니거나 `occurredAt`이 없으면 실패 목록
+13. `room.closed`(AI 명세 1.4 · 6.5): 면접 행을 잠그고 `IN_PROGRESS`인 개인 면접만 끝내기(5.8)와 같이 끝낸다(`SessionEnder`, 시선 비율 없음, 녹화 합치기 작업 등록). 그룹 면접이거나 `occurredAt`이 면접 시작 시각보다 이르면 버린다. `occurredAt`이 없으면 실패 목록
 
 ### 5.6 면접방 (LiveKit)
 - 구현: `InterviewRoom`(`LiveKitInterviewRoom`), 서버 SDK `io.livekit:livekit-server` 0.16.0(운영 서버 v1.13.10보다 먼저 나온 버전). 설정은 `livekit.*`, 주소·키·시크릿은 환경 변수 `LIVEKIT_URL`(서버 API용)·`LIVEKIT_PUBLIC_URL`(브라우저에 알려 줄 주소, 없으면 `LIVEKIT_URL`)·`LIVEKIT_API_KEY`·`LIVEKIT_API_SECRET`(배포 계획 7장과 같은 이름). 값이 없으면 5.4·5.14가 503 `ROOM_UNAVAILABLE`. 브라우저용 주소의 설정 이름은 `livekit.public-url`이다. `livekit.url`로 두면 Spring이 환경 변수 `LIVEKIT_URL`을 그 이름으로 읽어 공개 주소를 내부 주소로 덮어쓴다(운영에서 두 주소가 다르다)
@@ -289,7 +295,7 @@ com.ssafy.a301
 - 녹화(화상만): 방을 만들 때 트랙 자동 녹화(`RoomEgress.tracks`)를 켠다 **[결정]**. 방을 만들 때는 아직 트랙이 없어 트랙마다 녹화를 시작할 수 없기 때문이다. 파일 경로 설정은 `recordings/raw/{sessionId}/{startedAtMs}/{publisher_identity}-{track_type}`이고, `startedAtMs`는 면접 시작 시각(`started_at`)의 유닉스 밀리초다. 시작 시각은 밀리초로 잘라 기록해, 방을 만들 때와 합치기 작업을 만들 때 같은 값을 사용한다. 시작 실패 뒤 다시 시작(5.4)하면 시작 시각이 새로 기록되므로 이전 시도의 트랙과 다른 위치에 녹화되고, 합치기 작업에는 마지막 시도의 위치를 전달한다. 이 경로를 적용하기 전에 녹화한 원본(`recordings/raw/{sessionId}/` 바로 아래)은 `recordings/raw/{sessionId}/{startedAtMs}/`로 복사한다. 그 면접의 `started_at`은 원본을 녹화한 마지막 시도의 시각이기 때문이다. 새 경로를 쓰는 BE를 배포하기 전에 한 번 복사하고, 배포 전에 시작해 배포 뒤에 끝난 면접의 원본도 옮기도록 그 면접이 모두 끝난 뒤 한 번 더 복사한다. 그 사이 합치기에 실패한 면접은 다시 합치기(API 명세 6.5)로 복구한다. 기존 위치의 원본은 복사와 합치기가 정상인지 확인한 뒤 삭제한다. LiveKit 서버(v1.13.10 `getFilePath`)가 경로에 `{track_id}`가 없으면 `-{track_id}`를 붙이고, Egress가 코덱에 맞춰 확장자를 붙인다. 그래서 실제 파일은 `candidate-video-TR_…mp4`·`candidate-audio-TR_…ogg`·`interviewer-audio-TR_…ogg`이고, 재접속으로 트랙을 다시 올리면 같은 종류 파일이 하나 더 생긴다(덮어쓰지 않음). 합치기 작업은 `rawPrefix` 아래 파일을 이름 앞부분으로 찾는다 **[결정]**(AI 명세 7장). 에이전트는 참가자 이름 `interviewer`로 들어온다(AI 명세 6.1)
   - `{track_type}`은 `video`·`audio`(소문자, Egress `track_worker.go`)
   - S3 키는 `LIVEKIT_EGRESS_S3_ACCESS_KEY`·`LIVEKIT_EGRESS_S3_SECRET`(버킷·리전은 `S3_BUCKET`·`AWS_REGION`)로 요청에 담는다. LiveKit Cloud(개발)는 저장소가 없으면 방 만들기를 400 `egress request missing output`으로 거절한다(확인함). 키가 없으면 Egress 서버 설정의 저장소를 쓴다(셀프 호스팅, 운영 배포 계획 6.2)
-  - 녹화 확인: 개인 화상 면접의 첫 `question.started`를 저장하고 10초(임시 값) 뒤 `ListParticipants`·`ListEgress`로 지원자 영상·음성, 면접관 음성 트랙이 녹화 중(`EGRESS_STARTING`·`EGRESS_ACTIVE`)인지 본다. 녹화 중이 아닌 트랙은 경고 로그를 남기고 `StartTrackEgress`로 그 트랙만 다시 녹화한다. 파일 이름은 자동 녹화와 같은 규칙에 `-retry`를 붙여(`{participant}-{track_type}-{track_id}-retry`) 자동 녹화가 늦게 시작해도 덮어쓰지 않는다. 다시 요청도 실패하면 면접은 그대로 진행한다(녹화만 빠진다)
+  - 녹화 확인: 개인·그룹 화상 면접의 첫 `question.started` 저장을 커밋한 뒤 10초(임시 값)에 `ListParticipants`·`ListEgress`로 참가자의 영상·음성과 면접관 음성 트랙의 녹화 상태를 확인한다. 송출 중이며 녹화가 시작 중(`EGRESS_STARTING`)이거나 진행 중(`EGRESS_ACTIVE`)인 작업이 없는 트랙만 경고를 기록하고 `StartTrackEgress`로 재요청한다. 자동 녹화와 같은 원본 경로에 `{participant}-{track_type}-{track_id}-retry` 이름으로 저장해 자동 녹화 파일의 덮어쓰기를 방지한다. 재요청 실패 시에도 면접은 계속 진행한다.
 - LiveKit 웹훅은 쓰지 않는다 **[제안]**(팀원 안 「Egress 종료 웹훅으로 녹화 등록」과 다름). 원본 위치는 BE가 녹화를 시작할 때 정하므로 종료 알림 없이도 합치기 작업에 넣을 수 있다
 
 ## 6. 계산 규칙 (저장하지 않음)
@@ -323,7 +329,7 @@ com.ssafy.a301
 - `grade` = `Grade.of(score)`. 경계는 API 명세 6.3 **[결정]**
 - 결과가 완전한지 = 기준 4개가 하나씩 있는지(`Criterion.coversAllOnce`). 결과 저장 검사·5.13·6.3·7.x가 같은 확인을 쓴다
 - 6.3·6.4는 `COMPLETED`만 준다. 없거나 남의 면접 404 `SESSION_NOT_FOUND`, `ABORTED` 409 `NO_RESULT`, 그 밖(`ANALYZING`·`FAILED`, 아직 끝나지 않은 면접) 409 `RESULT_NOT_READY`. 기준 점수가 4개가 아니면 500 `INTERNAL_ERROR`(5.13과 같음)
-- 6.4 `videoStatus`(화상만): 합친 녹화 행(`SESSION_VIDEO`, `recordings/{sessionId}.mp4`)이 `READY`이면 `READY`이고 `videoUrl`은 Presigned GET이다. 행이 `FAILED`이거나, `MERGING`이거나 행이 없는데 면접 종료(`ended_at`) 후 15분(`ResultService.MERGE_WAIT`, 임시 값)이 지났으면 `FAILED`, 그 밖에는 `MERGING`이다. 15분 판정은 저장하지 않고 조회할 때 계산하므로 늦게 온 `recording.merged`로 `READY`가 된다. `READY`가 아니면 `videoUrl`은 null이고 질문 목록은 그대로 준다
+- 6.4 `videoStatus`(화상만): 합친 녹화 행(`SESSION_VIDEO`, `recordings/{sessionId}.mp4`)이 `READY`이면 `READY`이고 `videoUrl`은 Presigned GET이다. 행이 `FAILED`이거나, `MERGING`이거나 행이 없는데 면접 종료(`ended_at`, 그룹 면접은 그룹 종료, 다시 합쳤으면 그 요청 시각) 후 15분(`ResultService.MERGE_WAIT`, 임시 값)이 지났으면 `FAILED`, 그 밖에는 `MERGING`이다. 15분 판정은 저장하지 않고 조회할 때 계산하므로 늦게 온 `recording.merged`로 `READY`가 된다. `READY`가 아니면 `videoUrl`은 null이고 질문 목록은 그대로 준다
 - 6.4 `recordingStartedAt`(화상만): 합친 녹화 행에 저장한 `recording.merged`의 `recordingStartedAt`이다. AI가 녹화 시작 시각 없이 이어 붙여 합쳤거나(값 null) 채팅이면 null이다
 - `elapsedSeconds` = (`ended_at` 또는 지금) − `started_at` − 멈춘 시간(Redis). `SessionRuntime.elapsedSeconds()`
 
@@ -348,18 +354,21 @@ com.ssafy.a301
 | `refresh:{SHA-256(token)}` | `userId:로그인 시각(epoch 밀리초)`. 재발급해도 로그인 시각은 이어진다(예전 형식 `userId`는 아주 오래전 로그인으로 본다) | 리프레시 유효 기간(BE 결정) | 1.2~1.7. 재발급 시 삭제 후 새로 저장(회전) |
 | `refresh-user:{userId}` | 그 회원의 `refresh:` 키 정렬 집합(점수: 만료 시각 epoch 초) | 마지막 발급 후 리프레시 유효 기간 | 발급 때 넣으며 만료 시각이 지난 키를 정리하고, 재발급·로그아웃 때 뺀다. 2.7 탈퇴 · 2.3 · 9.10 비밀번호 변경 때 집합의 키를 모두 지운다 |
 | `session:{sessionId}:runtime` | Hash. 필드 `planStatus`·`planProgress`·`analysisStep`·`pausedSeconds`·`planStartedAt`·`analysisStartedAt`(epoch 밀리초). 값이 없으면 필드 없음. **BE만 쓴다** **[결정]**: `planProgress`·`analysisStep`은 결과 메시지(`plan.progress`·`evaluation.progress`)를 받아 쓴다. `evaluateJobId`는 마지막으로 보낸 EVALUATE `jobId`(5.5) | BE가 쓸 때마다 1일(결과 생성 시작 = 면접 종료 + 1일) | 5.x. `planStatus`가 없을 때 플랜 행이 있으면 READY(AI 명세 1.2), 없으면 FAILED **[제안]**(기록을 잃은 면접을 5.3으로 다시 만들 수 있게. `SessionRuntimeService`) |
-| `ai:jobs:plan` | List. PLAN 작업 메시지 JSON(AI 명세 1.3). BE `LPUSH`, 작업자 `BLMOVE`로 `ai:jobs:plan:processing`에 옮겨 처리 | 없음 | 5.1·5.3 (5.0) |
+| `ai:jobs:plan` | List. PLAN·EXTRACT_CLAIMS 작업 메시지 JSON(AI 명세 1.3). BE `LPUSH`, 작업자 `BLMOVE`로 `ai:jobs:plan:processing`에 옮겨 처리 | 없음 | 4.1·5.1·5.3 (5.0) |
 | `ai:jobs:recording` | List. MERGE_RECORDING 작업 메시지 JSON. BE `LPUSH`, 작업자 `BLMOVE`로 `ai:jobs:recording:processing`에 옮겨 처리 | 없음 | 5.8(화상) (5.0) |
 | `ai:jobs` | List. SCORE_ANSWER·EVALUATE 작업 메시지 JSON. BE `LPUSH`, 작업자 `BLMOVE`로 `ai:jobs:processing`에 옮겨 처리 **[결정]** | 없음 | 답변 저장·5.8·5.9 (5.0) |
 | `ai:jobs:processing` · `ai:jobs:plan:processing` · `ai:jobs:recording:processing` | List. 큐별로 작업자가 처리 중인 작업 메시지. 끝나면 작업자가 지운다(AI 쪽) | 없음 | BE는 큐별 길이만 지표로 본다(`AiQueueMetrics`, 대기 · 처리 중 지표에 `queue` 태그로 큐 이름) |
 | `ai:results` | List. AI 결과 메시지 JSON(AI 명세 1.4). AI `LPUSH`, BE `BLMOVE`로 `ai:results:processing`에 옮겨 처리 | 없음 | 5.5 |
 | `ai:results:failed` | List. 다시 처리해도 저장할 수 없는 결과 메시지 원문 **[결정]** | 없음(확인 후 수동 정리) | 5.5 |
+| `login-fail:{SHA-256(정규화한 이메일)}` | 성공하지 못한 로그인 시도 횟수 | 시도할 때마다 15분으로 다시 맞춤 | 1.3. 비밀번호를 확인하기 전에 Lua 스크립트로 잠김 확인과 세기를 한 번에 한다(동시에 보낸 요청이 5번을 넘지 못하게). 5 이상이면 세지 않고 남은 시간으로 429 `LOGIN_LOCKED`. 로그인에 성공하면 지운다 (`RedisLoginAttemptStore`) |
 | `social-signup:{SHA-256(token)}` | `SocialProfile` JSON(제공자 · 제공자 회원 번호 · 이메일 · 닉네임) | `oauth.signup-token-ttl`(10분) | 1.6에서 처음 온 사람에게 가입 토큰을 줄 때 넣고, 1.7에서 읽은 뒤 가입에 성공하면 지운다(실패하면 남겨 다시 보낼 수 있게) |
+| `password-reset:{SHA-256(token)}` | `userId:발급 시각(epoch 밀리초)` | `password-reset.token-ttl`(30분) | 1.8에서 이메일 회원마다 넣고, 1.9에서 GETDEL로 한 번만 쓴다. 발급 시각 뒤에 비밀번호가 바뀌었으면 쓸 수 없다 |
+| `password-reset-wait:{SHA-256(정규화한 이메일)}` | `1` | `password-reset.resend-interval`(30초) | 1.8. SET NX로 같은 이메일의 재요청을 막는다(가입하지 않은 이메일도 같게) |
 | `admin-logout:{SHA-256(token)}` | `1`. 로그아웃한 관리자 액세스 토큰 | 그 토큰의 남은 유효 시간 | 8.2에서 넣고, 관리자 API 인증 때 있으면 거절 |
 | `upload:{objectKey}` | userId · 용도(문의 사진은 용도만) | Presigned 만료와 같게(문의 사진은 1시간) | 2.5에서 "본인에게 발급된 키"인지, 9.1 · 9.4에서 "발급했고 아직 안 쓴 키"인지 확인 |
 | `idem:{userId}:{Idempotency-Key}` | `IdempotencyRecord` JSON: 요청 지문(메서드·경로·본문 SHA-256) + 첫 성공 응답(상태·Content-Type·본문) | 처리 중 1분, 끝난 응답 24시간 **[결정]** | 5.1·5.4·5.7·5.8 (8장) |
 
-ERD 메모의 "비밀번호 재설정 토큰"은 비밀번호 찾기가 MVP 제외라 지금은 쓰지 않는다.
+ERD 메모의 "비밀번호 재설정 토큰"은 DB 테이블이 아니라 Redis `password-reset:` 키로 둔다.
 
 ## 8. 멱등성 **[결정]**
 
@@ -381,13 +390,21 @@ ERD 메모의 "비밀번호 재설정 토큰"은 비밀번호 찾기가 MVP 제�
 - 여러 기기 동시 로그인을 허용한다. 로그인마다 별도 리프레시 토큰을 발급하며 다른 기기의 토큰은 유지한다.
 - 로그아웃은 인증한 회원이 요청에 제출한 리프레시 토큰만 폐기한다. 다른 기기의 토큰과 액세스 토큰은 유지한다. 이미 폐기된 토큰도 204로 응답한다.
 - 재발급은 제출한 토큰만 소비·회전하며 다른 기기의 토큰에는 영향을 주지 않는다. Redis GETDEL로 같은 토큰의 동시 재사용을 막는다.
-- 탈퇴(2.7)는 비밀번호를 확인하고(소셜 회원은 확인하지 않고 소셜 연결도 탈퇴 처리) `deleted_at`을 기록한 뒤 `refresh-user:{userId}`로 모든 기기의 리프레시 토큰을 폐기한다. 이후 로그인·재발급·JWT 검증은 탈퇴 회원을 조회하지 않아 막힌다(액세스 토큰도 만료 전에 401).
+- 탈퇴(2.7)는 비밀번호를 확인하고(소셜 회원은 확인하지 않고 소셜 연결도 탈퇴 처리), 그룹 대기실 · 시작 실패 그룹에서 나간 뒤(10.6과 같음, 회원 → 그룹 행 잠금) 진행 중인 면접이 있으면 409 `INTERVIEW_IN_PROGRESS`로 막는다. 끝내기 없이 떠나 `IN_PROGRESS`로 남은 면접이 탈퇴를 계속 막지 않도록 시작한 지 `interview.withdraw-block-window`(2시간, 그룹 안전장치보다 김) 안의 면접만 본다. 탈퇴 회원은 그룹 참가자에서 빠지므로 진행 중인 그룹 면접의 차례가 멈추지 않게 하기 위함이다. 막히지 않으면 `deleted_at`을 기록한 뒤 `refresh-user:{userId}`로 모든 기기의 리프레시 토큰을 폐기한다. 이후 로그인·재발급·JWT 검증은 탈퇴 회원을 조회하지 않아 막힌다(액세스 토큰도 만료 전에 401).
 - 토큰 폐기가 실패해도 탈퇴는 성공으로 둔다. 남은 토큰은 재발급에서 탈퇴 회원으로 거절된다. 이 집합이 생기기 전에 발급된 토큰도 같은 이유로 쓸 수 없다.
-- 비밀번호 변경(2.3 회원 · 9.10 관리자)은 회원 행을 잠그고 비밀번호를 바꾼 뒤 변경 기록을 남기고, 커밋 뒤 `refresh-user:{userId}`로 모든 기기의 리프레시 토큰을 폐기한다(`PasswordChangeService`). 2.3은 폐기한 뒤 바꾼 기기에 새 액세스·리프레시 토큰을 준다. 새 리프레시 토큰의 로그인 시각은 변경 기록 시각(밀리초로 맞춤)과 같아 재발급에서 막히지 않는다. 액세스 토큰은 만료까지 쓸 수 있다. 폐기가 실패해도 변경은 성공으로 둔다. 재발급(1.4)은 리프레시 토큰의 로그인 시각이 마지막 비밀번호 변경 기록보다 이르면 401 `REFRESH_TOKEN_INVALID`로 거절하므로, 폐기가 실패하거나 재발급과 겹쳐도 변경 전 기기는 다음 재발급에서 막힌다
+- 비밀번호 변경(2.3 회원 · 9.10 관리자)은 회원 행을 잠그고 비밀번호를 바꾼 뒤 변경 기록을 남기고, 커밋 뒤 `refresh-user:{userId}`로 모든 기기의 리프레시 토큰을 폐기한다(`PasswordChangeService`). 2.3은 폐기한 뒤 바꾼 기기에 새 액세스·리프레시 토큰을 준다. 새 리프레시 토큰의 로그인 시각은 변경 기록 시각(밀리초로 맞춤)과 같아 재발급에서 막히지 않는다. 변경 시각은 회원 행의 `password_changed_at`(V24)에도 남기고, 회원 토큰 검증이 이미 읽는 회원 행에서 액세스 토큰 발급 시각(`iat`)이 이보다 이르면 401 `UNAUTHORIZED`로 거절한다(요청마다 쿼리를 늘리지 않음). `iat`는 초 단위라 변경 시각도 초 단위로 내려 비교한다. 그래서 2.3 응답의 새 토큰은 막히지 않고, 같은 초 안에 바꾸기 직전 발급된 토큰만 남을 수 있다 **[결정]**. 폐기가 실패해도 변경은 성공으로 둔다. 재발급(1.4)은 리프레시 토큰의 로그인 시각이 마지막 비밀번호 변경 기록보다 이르면 401 `REFRESH_TOKEN_INVALID`로 거절하므로, 폐기가 실패하거나 재발급과 겹쳐도 변경 전 기기는 다음 재발급에서 막힌다
+- 로그인(1.3)은 같은 이메일로 5번 연속 틀리면 15분 동안 막는다(429 `LOGIN_LOCKED`, `Retry-After` · `retryAfterSeconds`). 이메일별로 세므로 IP를 바꿔도 막히고, 가입하지 않은 이메일도 같게 세어 잠김으로 가입 여부가 드러나지 않는다. 남이 일부러 틀려 잠글 수 있어 영구 잠금 대신 15분으로 둔다 **[결정]**
 - 로그인(1.3)이 옛 비밀번호를 확인한 직후 비밀번호가 바뀌면, 그 로그인 토큰은 변경 쪽 폐기보다 늦게 생겨 남을 수 있다. 그래서 로그인은 토큰을 만든 뒤 회원을 다시 읽어, 비밀번호가 바뀌었거나 탈퇴했으면 그 토큰을 지우고 401 `LOGIN_FAILED`로 응답한다. 다시 읽을 때 아직 그대로였다면 토큰이 먼저 생긴 것이라 변경 쪽 폐기가 지운다
 - 문의(9.1 · 9.3 ~ 9.5)는 로그인 없이도 부를 수 있다(`SecurityConfig` permitAll). 토큰을 보내면 검증을 거쳐 회원으로 처리하고, 무효한 토큰이면 다른 API처럼 401이다
 - 액세스 토큰의 `nickname` 클레임은 발급 시점 값이다. 닉네임 변경(2.2)은 새 액세스 토큰을 함께 주고 리프레시 토큰은 유지한다. 다른 기기의 토큰은 다음 재발급 때 바뀐 값이 된다.
 - Redis 키에는 토큰 원문 대신 SHA-256 해시를 사용하고, 값에 회원 ID를 저장하고 키에 TTL을 설정한다.
+
+### 비밀번호 찾기 (1.8 · 1.9) **[결정]**
+
+- 메일은 Gmail SMTP(`spring.mail.*`)로 보낸다. 계정 · 앱 비밀번호는 환경 변수 `MAIL_USERNAME` · `MAIL_PASSWORD`로만 받고, 링크가 여는 FE 화면 주소는 `PASSWORD_RESET_URL`이다. `MAIL_USERNAME`이 없으면 메일을 보내지 않고 경고만 남긴다(로컬 개발). 메일 서버 연결은 상태 확인(`/actuator/health`)에 넣지 않는다(`management.health.mail.enabled: false`)
+- 1.8은 가입 여부를 드러내지 않는다. 결과와 관계없이 204이고, 메일은 가상 스레드로 따로 보내 메일 서버를 기다리는 시간이 응답에 드러나지 않게 한다. 재요청 간격(30초)은 가입하지 않은 이메일에도 똑같이 건다
+- 1.9는 `PasswordChangeService.changeByReset`이 회원 행을 잠그고, 링크 발급 시각 뒤에 비밀번호가 바뀌지 않은 이메일 회원일 때만 바꾼다. 변경 기록은 `RESET`, 2.3 · 9.10처럼 `password_changed_at`을 남기고 모든 리프레시 토큰을 폐기해 바꾸기 전 액세스 토큰도 401이 된다. 로그인 잠금 키(`login-fail:`)도 지운다
+- 링크 토큰은 GETDEL로 꺼내므로 같은 링크를 동시에 보내도 한 번만 바뀐다. 꺼낸 뒤 검사에서 실패해도 그 링크는 다시 쓸 수 없다
 
 ### 소셜 로그인 (1.6 · 1.7) **[결정]**
 
@@ -431,6 +448,7 @@ ERD 메모의 "비밀번호 재설정 토큰"은 비밀번호 찾기가 MVP 제�
 | 프로필 사진 | `profile/{userId}/{uuid}.{ext}` | 2.4 Presigned PUT(JPG·PNG, 5MB) | 응답마다 Presigned GET |
 | 문의 사진 | `inquiry/{uuid}.{ext}` | 9.11 Presigned PUT(JPG·PNG, 5MB, 한 번에 5장) | 9.3 · 9.7 응답마다 Presigned GET |
 | 면접 녹화 원본 | `recordings/raw/{sessionId}/{startedAtMs}/…`(시작 시도별·트랙별 파일) | LiveKit Egress가 서버에서 바로 올림(화상만) | AI 분석 작업자가 합치기에 사용 |
+| 그룹 면접 녹화 원본 | `recordings/raw/group-{groupId}/{startedAtMs}/…`(그룹 시작 시도별, 참가자 · 트랙별 파일) | 위와 같음 | 그룹이 끝난 뒤 참가자마다 본인 답변 구간만 합친다(그룹면접-설계 6.12) |
 | 면접 녹화 | `recordings/{sessionId}.mp4` | AI 분석 작업자가 합쳐 올림(`recording.merged`) | 6.4 Presigned GET |
 | 답변 음성 | **[미정]**(트랙에서 잘라 쓸지 따로 저장할지, API 명세 B-19) | - | 분석에서만 사용 |
 
@@ -453,7 +471,7 @@ ERD 메모의 "비밀번호 재설정 토큰"은 비밀번호 찾기가 MVP 제�
 - 상태 오류는 엔티티가 던진다(4장)
 
 ## 12. 남은 일
-1. 면접방: 에이전트가 끊겼을 때 다시 배정(AI 명세 6.5), 5.8 없이 떠난 면접의 방 정리
+1. 면접방: 에이전트가 끊겼을 때 다시 배정(AI 명세 6.5). 5.8 없이 떠난 개인 면접은 방이 닫히면 `room.closed`로 끝낸다(5.5 13번)
 2. 탈퇴 회원 보관 데이터의 최종 파기(B-6 결정 후)
 3. 답변별 음성(B-19)
 4. `mock/` 정리: 모두 구현됐으므로 Swagger 예시를 `backend/`로 옮기고 `mock/`과 배포(`mock-deploy`)를 지운다(2장 [결정]). FE가 mock을 더 쓰지 않는지 확인한 뒤 한다

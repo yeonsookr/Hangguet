@@ -14,7 +14,7 @@ LiveKit에 등록하고 배정받은 면접방에서 질문 5개를 진행한다
 | `LIVEKIT_AGENT_NAME` | 선택. 기본 `a301-interviewer` |
 | `AGENT_IDLE_PROCESSES` | 선택. 미리 실행해 두는 프로세스 수(0 이상의 정수). 없으면 라이브러리 기본값(운영 모드는 CPU 수, `dev`는 0) |
 | `SONIOX_API_KEY` | Soniox API 키. 없으면 에이전트 실행 실패 |
-| `SONIOX_STT_MODEL` | 선택. 기본 `stt-rt-v5` |
+| `SONIOX_STT_MODEL` | 선택. 기본 `stt-rt-v6` |
 | `ELEVENLABS_API_KEY` | 질문 음성 합성 키. 없으면 질문 음성 없이 `question`에 `failed`를 보낸다 |
 | `JEV_API_KEY` | 리액션·인상 판단(Jev) 키. 없으면 리액션·인상 판단 없이 진행한다 |
 | `REDIS_HOST`·`REDIS_PORT` | `question.started`·`answer.completed`를 전송할 결과 큐(BE와 같은 Redis). 기본 `localhost:6379` |
@@ -68,9 +68,21 @@ Cloud 전용 호스팅·추론 기능을 사용하지 않으며, 자체 서버�
 
 - 출제 순서·입력·생성 지침·예비 질문·버전 규칙은 AI 명세 2.2를 따른다. 면접관별 지침은 질문 생성과 같은 `app/interview/interviewer.py`를, 생성 요청과 출력 검증은 `app/interview/realtime/followup.py`를 사용한다.
 - 생성은 답변 전달을 막지 않는다. 다음 질문 음성 준비가 생성 결과를 기다리므로 답변 전달과 오리 면접관의 효과음 1초 대기·칭찬은 생성 시간과 겹쳐 계산된다. 생성한 질문은 앞 질문의 음성 합성이 끝난 뒤 합성한다(ElevenLabs 동시 요청을 하나로 유지).
-- 대기 상한은 `FOLLOWUP_TIMEOUT`에 두고, GMS 요청도 재시도 없이 같은 시간 제한으로 전송한다.
+- 대기 상한은 `FOLLOWUP_TIMEOUT`에 두고, GMS 요청은 재시도하지 않는다. 2번 생성은 요청도 대기 상한에서 중단하고, 4번 생성은 대기 상한을 넘겨 생성된 질문을 5번으로 출제하므로 GMS 기본 요청 시간 제한까지 기다린다.
+- 5번은 4번 생성 결과에 따라 준비한다(4번 질문을 전달해 생성 · 늦게 생성된 4번 질문 출제 · 앞 질문 없이 생성). 4번 답변이 끝날 때까지 준비되지 않았으면 그때부터 `FOLLOWUP_TIMEOUT`만큼 기다린다.
 - `currentSeq`로 이어 시작해 직전 답변이 없으면 예비 질문을 출제한다.
 - 요청에 답변이 담기므로 질문 글과 답변은 로그에 남기지 않는다. `꼬리질문 생성 완료 ms=…`와 실패 경고 로그로 소요 시간과 대체 여부를 확인한다.
+
+## 그룹 면접
+
+- 배정 정보의 `kind`가 `GROUP`이면 그룹 면접이다(AI 명세 6.7). 방 이름은 `group-{groupId}`, 지원자 참가자 이름은 `candidate-{sessionId}`다. 형식이 틀리면 `groupId`를 담아 그룹 결과 큐(`ai:results:group`)로 `assignment.rejected`를 보낸다.
+- 진행은 BE가 정한다. `group_room.py`가 면접방 정보(room metadata)를 접속할 때와 바뀔 때 읽어 `turnVersion`이 가장 큰 것만 남기고, `group_interview.py`의 `GroupInterviewRunner`가 단계(`ASKING`·`SPEAKING`·`ANSWERING`·`DECIDING`·`WAITING`)를 따라 움직인다. 더 새 차례·단계가 오면 말하던 음성이나 듣던 답변을 멈춘다.
+- 질문 음성은 차례가 오는 순서(공통1 → 호명 → 참가자별 개인1 → 공통2 → 참가자별 개인2)로 하나씩 미리 합성한다. BE는 차례를 정하고 20초(+10초) 안에 `question.started`가 오지 않으면 AI 정체로 본다.
+- 그 차례 답변자의 마이크만 구독한다. 화상 답변은 7초 침묵 · `[답변 완료]` · 마감(`deadlineAt`) 중 먼저 오는 것으로 끝내고, 마감에는 말한 게 있을 때만 `TIME_LIMIT`으로 낸다. 60초 무응답 안내는 보내지 않는다.
+- 채팅 답변은 듣지 않는다(BE가 확정한다). `ASKING`부터 `DECIDING`·다음 차례 전까지 지금 답변자가 지금 질문으로 보낸 `chat.input`만 받아 리액션을 판단하고 모두에게 보낸다.
+- 꼬리질문 판단(`DECIDING`)은 최종 답변(화상은 보낸 `answer.completed`의 글, 채팅은 BE가 보낸 `group.answer`의 글)으로 GMS에 한 번 물어 필요한지 정하고, 필요하면 질문 하나를 만들어 `followup.decided`로 보낸다. 판단하지 못하면 `needed: false`를 바로 보낸다. 만든 꼬리질문은 음성을 미리 합성해 두고 그 사람의 `FOLLOWUP` 차례에 말하며, 다른 차례가 오면 버린다. `group.answer`는 BE 서버가 보낸 것만 받는다.
+- 오리 면접관은 1초 기다렸다가 칭찬한다. 화상은 답변을 전달한 뒤, 채팅은 `DECIDING`이 오면 하고, 그 사람이 마지막 질문을 마쳤으면(`DONE`·`ENDED`) 하지 않는다. 마지막일 수 있는 질문(4번째 기본 질문과 그 뒤 꼬리질문)은 BE가 그 차례를 넘긴 뒤 칭찬한다.
+- 결과 메시지는 모두 `ai:results:group`으로 보내고 받은 방 정보의 `turnVersion`을 담는다. `room.closed`는 보내지 않는다.
 
 ## 면접 화면 연결
 
