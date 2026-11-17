@@ -2,8 +2,12 @@
 
 - 주장 추출과 질문 생성의 출력 구조가 깨지면(JSON 아님, 개수 틀림) 단계마다 1회 재시도한다.
   근거 문장과 맞는 주장이 하나도 없는 경우도 질문을 생성할 수 없으므로 같이 처리한다.
-- claimId가 없는 주장을 가리키면 질문 전체를 다시 생성하지 않고 그 질문만 1회 다시 생성한다.
+- 질문의 근거 주장(claimIds)이 비어 있거나, 없는 주장을 가리키거나,
+  서로 다른 문항의 주장을 함께 담으면 질문 전체를 다시 생성하지 않고 그 질문만 1회 다시 생성한다.
   올바른 질문까지 다시 생성하면 GMS 호출이 늘고 이미 검증한 질문이 변경되기 때문이다.
+  문항이 다른 경험을 한 질문에 함께 전제하면
+  두 경험이 같은 일이라는, 자기소개서에 없는 사실이 생기므로
+  모델의 판단에 의존하지 않고 주장의 문장 번호로 문항을 계산해 검사한다.
 - 질문 생성에는 주장의 인재상 기준(talentCriteria)이 면접관 기준과 겹치는 주장만 전달하고,
   전달하지 않은 주장을 가리킨 질문도 같은 방식으로 다시 생성한다(AI 명세 2장 면접관별 주장 선택).
 - 회사 정보와 연결한 질문 수나 항목 번호가 어긋나거나 인재상 항목을 연결 후보가 아닌 주장과 연결하면
@@ -31,6 +35,8 @@ from app.interview.plan.questions import (
     QuestionSet,
     check_company_links,
     check_question_set,
+    claim_ids_problem,
+    claim_items,
     company_candidates,
     request_question,
     request_questions,
@@ -70,23 +76,30 @@ def _question_set(chat: Chat, job: PlanJob, claims: Sequence[Claim]) -> Question
 
 
 def _regenerate(
-    chat: Chat, job: PlanJob, claims: Sequence[Claim], seq: int, item: CompanyItem | None
+    chat: Chat,
+    job: PlanJob,
+    claims: Sequence[Claim],
+    seq: int,
+    item: CompanyItem | None,
+    reason: str,
 ) -> Question:
     # 다시 생성한 질문은 인재상 항목과 주장의 짝을 검사하지 않으므로
     # 인재상 항목과 연결한 질문은 그 항목과 연결할 수 있는 주장으로만 다시 생성한다
     if item is not None and item.claim_ids is not None:
         claims = [c for c in claims if c.id in item.claim_ids]
     claim_ids = {c.id for c in claims}
+    items = claim_items(job, claims)
     for attempt in range(CLAIM_ID_REGENERATIONS):
         try:
-            question = request_question(chat, job, claims, seq, item)
+            question = request_question(chat, job, claims, seq, item, reason=reason)
         except (GmsBadOutputError, PlanOutputError) as e:
             log.warning("질문 다시 생성 출력 구조 깨짐 seq=%d %d회: %s", seq, attempt + 1, e)
             continue
-        if question.claim_id in claim_ids:
+        problem = claim_ids_problem(question, claim_ids, items)
+        if problem is None:
             return question
-        log.warning("다시 생성한 질문의 claimId가 없는 주장 seq=%d", seq)
-    raise PlanFailedError(f"{seq}번 질문의 claimId가 다시 생성한 뒤에도 주장 목록에 없다")
+        log.warning("다시 생성한 질문의 %s seq=%d", problem, seq)
+    raise PlanFailedError(f"{seq}번 질문의 근거 주장이 다시 생성한 뒤에도 틀렸다")
 
 
 def select_claims(claims: Sequence[Claim], persona: Persona) -> tuple[Claim, ...]:
@@ -109,6 +122,7 @@ def generate_questions(chat: Chat, job: PlanJob, claims: Sequence[Claim]) -> Que
     usable = select_claims(claims, job.persona)
     result = _question_set(chat, job, usable)
     claim_ids = {c.id for c in usable}
+    items = claim_items(job, usable)
     by_id = {item.id: item for item in result.company_items}
     questions = []
     for q in result.questions:
@@ -118,7 +132,9 @@ def generate_questions(chat: Chat, job: PlanJob, claims: Sequence[Claim]) -> Que
         if q.company_item and item is None:
             log.warning("질문의 회사 항목 번호가 후보에 없어 연결하지 않는다 seq=%d", q.seq)
             q = replace(q, company_item=None)
-        questions.append(
-            q if q.claim_id in claim_ids else _regenerate(chat, job, usable, q.seq, item)
-        )
+        problem = claim_ids_problem(q, claim_ids, items)
+        if problem is not None:
+            log.warning("질문의 %s seq=%d", problem, q.seq)
+            q = _regenerate(chat, job, usable, q.seq, item, problem)
+        questions.append(q)
     return QuestionSet(tuple(questions), result.model, result.company_items)

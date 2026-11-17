@@ -60,11 +60,11 @@ log = logging.getLogger(__name__)
 
 # claims.py·questions.py의 프롬프트를 변경하면 이 버전을 올리고 versions.py에 등록한다.
 # 등록되지 않았으면 작업을 처리하기 전에 import 단계에서 실패한다
-PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-v8")
+PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-v9")
 # 그룹 면접(questionCount 2)은 질문 수와 회사 정보 연결 상한만 다른 프롬프트이므로 버전을 나눈다.
 # 개인 면접 버전을 올리면 BE가 버전이 다른 미사용 보관함 질문을 폐기하므로(AI 명세 2장 질문 보관함)
 # 프롬프트 문장이 그대로인 개인 면접 버전은 유지한다
-GROUP_PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-group-v1")
+GROUP_PROMPT_VERSION = REGISTRY.require(VersionKind.PROMPT, "plan-group-v2")
 # BE 최대 대기 시간(BE 설계 5.1, application.yml ai-job.plan-timeout, AI 명세 5장)과 같은 값이다.
 # BE가 작업을 요청한 시각(requestedAt)부터 계산해 큐에서 대기한 시간까지 포함한다(AI 명세 5장)
 PLAN_TIMEOUT_SECONDS = 180.0
@@ -98,7 +98,9 @@ def question_json(
         "seq": question.seq,
         "content": question.content,
         "criteria": question.criteria,
-        "claimId": question.claim_id,
+        "claimIds": list(question.claim_ids),
+        # claimIds로 변경하기 전의 BE도 읽도록 첫 id를 함께 담는다(AI 명세 2장 전환 호환)
+        "claimId": question.claim_ids[0],
         "companyItem": item.json() if item else None,
     }
 

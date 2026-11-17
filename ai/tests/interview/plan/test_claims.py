@@ -9,6 +9,7 @@ from app.interview.plan.claims import (
     build_claim_messages,
     parse_claims,
     request_claims,
+    sentence_items,
     split_sentences,
 )
 from app.interview.plan.llm import PlanOutputError
@@ -70,6 +71,15 @@ def test_question_is_split_by_the_same_rule_before_its_answer() -> None:
     assert sentences == ["지원 동기를 쓰세요.", "500자 이내로.", "답변입니다."]
     user = build_claim_messages(JOB, sentences)[1]["content"]
     assert user.endswith("[1] 지원 동기를 쓰세요.\n[2] 500자 이내로.\n[3] 답변입니다.")
+
+
+def test_sentence_items_follow_sentence_numbers() -> None:
+    """문장마다 속한 문항 번호를 split_sentences와 같은 순서로 반환한다(AI 명세 2장 STEP 02).
+
+    JOB은 1번 문항이 문장 1~2, 2번 문항이 문장 3~6이다.
+    """
+    assert sentence_items(JOB.cover_letter_items) == [1, 1, 2, 2, 2, 2]
+    assert len(sentence_items(JOB.cover_letter_items)) == len(SENTENCES)
 
 
 def test_messages_number_sentences_with_company_and_job() -> None:

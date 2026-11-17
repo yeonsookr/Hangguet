@@ -85,6 +85,21 @@ def split_sentences(items: Sequence[CoverLetterItem]) -> list[str]:
     return [s for item in items for text in (item.question, item.answer) for s in _sentences(text)]
 
 
+def sentence_items(items: Sequence[CoverLetterItem]) -> list[int]:
+    """split_sentences와 같은 순서로 문장마다 그 문장이 속한 문항 번호(1부터)를 반환한다.
+
+    목록의 i번째가 i+1번 문장의 문항이다.
+    질문의 근거 주장이 모두 같은 문항인지
+    문장 번호(sentenceNo)로 판단하는 데 사용한다(AI 명세 2장 STEP 02).
+    """
+    return [
+        no
+        for no, item in enumerate(items, start=1)
+        for text in (item.question, item.answer)
+        for _ in _sentences(text)
+    ]
+
+
 def build_claim_messages(job: ClaimSource, sentences: Sequence[str]) -> list[dict[str, str]]:
     numbered = "\n".join(f"[{no}] {sentence}" for no, sentence in enumerate(sentences, start=1))
     user = f"회사: {job.company_name}\n직무: {job.job_title}\n\n[자기소개서 문장]\n{numbered}"
@@ -97,7 +112,7 @@ def parse_claims(content: dict[str, Any], sentences: Sequence[str]) -> tuple[Cla
     형식이 틀리면 PlanOutputError를 발생시킨다.
     주장에 명세 예시 형식의 id(c1, c2, …)를 순서대로 부여한다.
     GMS가 id를 작성하면 중복 id가 발생할 수 있고,
-    질문의 claimId가 가리키는 대상이 모호해지기 때문이다.
+    질문의 claimIds가 가리키는 대상이 모호해지기 때문이다.
     """
     raw = content.get("claims")
     if not isinstance(raw, list) or len(raw) < MIN_CLAIMS:

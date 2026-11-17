@@ -43,10 +43,11 @@ class FakeChat:
         return GmsResult(content=outcome, model="gms-served")
 
 
-def question(seq: Any, claim_id: str = "c1") -> dict[str, Any]:
+def question(seq: Any, *claim_ids: str) -> dict[str, Any]:
+    """claim_ids를 생략하면 c1 하나를 근거로 삼은 질문이다."""
     return {
         "seq": seq,
         "content": f"{seq}번 질문의 근거는 무엇인가?",
         "criteria": "원인 분석 · 수치 근거",
-        "claimId": claim_id,
+        "claimIds": list(claim_ids or ("c1",)),
     }

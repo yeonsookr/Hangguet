@@ -1,6 +1,6 @@
 """질문·기준 생성(AI 명세 2장 STEP 02): 주장을 검증하는 질문과 질문별 채점 기준을 생성한다."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +16,7 @@ from app.interview.company import (
 )
 from app.interview.interviewer import COVER_LETTER, interviewer_guide
 from app.interview.job_ncs import competency_units, job_subcategories
+from app.interview.plan.claims import sentence_items
 from app.interview.plan.llm import PlanOutputError
 from app.interview.plan.rules import COMPANY_LINKED_MAX
 from app.worker.messages import Claim, PlanJob
@@ -91,7 +92,10 @@ def question_system(persona: Persona, count: int = QUESTION_COUNT) -> str:
         "주어진 주장에 없는 경험을 전제로 질문하지 않는다.\n"
         f"{_guide(persona)}"
         f"- questions: 정확히 {count}개, seq는 {MIN_SEQ}부터 {MIN_SEQ + count - 1}까지 하나씩\n"
-        "- claimId: 주장 목록에 있는 주장의 id만 그대로 작성한다. "
+        "- claimIds: 질문이 근거로 삼은 주장의 id를 주장 목록에서 모두 그대로 작성한다(1개 이상). "
+        "여러 주장을 함께 근거로 삼을 때는 같은 문항의 주장만 작성한다. "
+        "문항이 다른 경험을 한 질문에 함께 전제하면 두 경험이 같은 일이라는, "
+        "자기소개서에 없는 사실이 생기기 때문이다. "
         f"주장이 {count}개보다 적으면 "
         "같은 주장을 위 기준 중 다른 기준으로 나누어 다시 질문하고, "
         "많으면 검증 가치가 큰 주장을 고른다\n"
@@ -105,7 +109,7 @@ def question_system(persona: Persona, count: int = QUESTION_COUNT) -> str:
         "질문 내용이 회사 정보를 다루지 않으면 연결하지 않는다. "
         "연결하지 않은 질문과 회사 정보가 없을 때는 빈 문자열로 작성한다\n"
         "JSON으로만 답한다: "
-        '{"questions": [{"seq": int, "content": str, "criteria": str, "claimId": str, '
+        '{"questions": [{"seq": int, "content": str, "criteria": str, "claimIds": [str], '
         '"companyItem": str}]}'
     )
 
@@ -115,7 +119,9 @@ class Question:
     seq: int
     content: str
     criteria: str
-    claim_id: str
+    # 질문이 근거로 삼은 주장 id(AI 명세 2장 claimIds).
+    # 비어 있으면 결과 검증 단계가 그 질문을 다시 생성한다
+    claim_ids: tuple[str, ...]
     # 질문에 연결한 회사 항목 번호. 플랜에는 이 번호가 가리키는 회사 항목을 저장한다
     company_item: str | None = None
 
@@ -129,8 +135,51 @@ class QuestionSet:
     company_items: tuple[CompanyItem, ...] = ()
 
 
-def claims_text(claims: Sequence[Claim]) -> str:
-    return "\n".join(f"{c.id} ({c.type.value}, 문장 {c.sentence_no}) {c.text}" for c in claims)
+def claim_items(job: PlanJob, claims: Sequence[Claim]) -> dict[str, int | None]:
+    """주장 id별로 그 주장이 속한 문항 번호(1부터)를 반환한다(AI 명세 2장 STEP 02).
+
+    문항은 주장의 문장 번호(sentenceNo)가 속한 문항이다.
+    문장 번호가 자기소개서 문장 수를 넘으면 문항을 알 수 없으므로 None이다.
+    """
+    items = sentence_items(job.cover_letter_items)
+    return {
+        c.id: items[c.sentence_no - 1] if 1 <= c.sentence_no <= len(items) else None for c in claims
+    }
+
+
+def claims_text(claims: Sequence[Claim], items: Mapping[str, int | None]) -> str:
+    """주장 목록 입력이다.
+
+    items는 claim_items의 결과다.
+    모델이 같은 문항의 주장만 함께 근거로 삼도록 주장마다 문항 번호를 함께 전달한다.
+    """
+    return "\n".join(
+        f"{c.id} ({c.type.value}, {_item_label(items.get(c.id))}문장 {c.sentence_no}) {c.text}"
+        for c in claims
+    )
+
+
+def _item_label(item: int | None) -> str:
+    return f"문항 {item}, " if item is not None else ""
+
+
+def claim_ids_problem(
+    question: Question, claim_ids: Set[str], items: Mapping[str, int | None]
+) -> str | None:
+    """질문의 근거 주장이 틀린 이유를 반환하고, 맞으면 None을 반환한다(AI 명세 2장 검증).
+
+    claim_ids는 질문 생성에 전달한 주장의 id이고, items는 claim_items의 결과다.
+    문항을 알 수 없는 주장은 같은 문항인지 확인할 수 없으므로,
+    다른 주장과 함께 근거로 삼으면 다른 문항의 주장을 함께 담은 것으로 처리한다.
+    """
+    if not question.claim_ids:
+        return "근거 주장(claimIds)이 비어 있었다"
+    if not set(question.claim_ids) <= claim_ids:
+        return "근거 주장(claimIds)이 주장 목록에 없는 id를 가리켰다"
+    question_items = {items.get(i) for i in question.claim_ids}
+    if len(question.claim_ids) > 1 and (len(question_items) > 1 or None in question_items):
+        return "근거 주장(claimIds)이 서로 다른 문항의 주장을 함께 담았다"
+    return None
 
 
 def company_candidates(job: PlanJob, claims: Sequence[Claim]) -> list[CompanyItem]:
@@ -170,7 +219,7 @@ def _asked(job: PlanJob) -> str:
     """
     if not job.asked_questions:
         return ""
-    lines = "\n".join(f"- ({q.claim_id}) {q.content}" for q in job.asked_questions)
+    lines = "\n".join(f"- ({', '.join(q.claim_ids)}) {q.content}" for q in job.asked_questions)
     return (
         f"\n\n[이미 출제한 질문]\n{lines}\n"
         "위 질문과 같은 질문은 만들지 않는다. "
@@ -182,7 +231,8 @@ def build_question_messages(job: PlanJob, claims: Sequence[Claim]) -> list[dict[
     items = company_candidates(job, claims)
     user = (
         f"회사: {job.company_name}\n직무: {job.job_title}\n\n"
-        f"{_company(items)}[주장]\n{claims_text(claims)}{_asked(job)}{_units(job, items)}"
+        f"{_company(items)}[주장]\n{claims_text(claims, claim_items(job, claims))}"
+        f"{_asked(job)}{_units(job, items)}"
     )
     return [
         {"role": "system", "content": question_system(job.persona, job.question_count)},
@@ -211,15 +261,27 @@ def parse_question(item: Any) -> Question:
         seq,
         _text(item, "content"),
         _text(item, "criteria"),
-        _text(item, "claimId"),
+        _claim_ids(item),
         company_item.strip() or None if company_item else None,
     )
+
+
+def _claim_ids(item: dict[str, Any]) -> tuple[str, ...]:
+    """질문의 근거 주장 id 목록이다. 중복 id는 처음 위치만 남긴다.
+
+    빈 목록은 출력 구조 오류가 아니라 근거 주장 오류이므로,
+    질문 전체를 다시 요청하지 않고 결과 검증 단계가 그 질문만 다시 생성한다(AI 명세 2장 검증).
+    """
+    value = item.get("claimIds")
+    if not isinstance(value, list) or not all(isinstance(i, str) and i.strip() for i in value):
+        raise PlanOutputError("questions.claimIds가 주장 id 목록이 아니다")
+    return tuple(dict.fromkeys(i.strip() for i in value))
 
 
 def parse_questions(content: dict[str, Any]) -> tuple[Question, ...]:
     """질문 항목의 형식만 검사한다.
 
-    질문 수·seq와 claimId는 결과 검증 단계가 검사한다.
+    질문 수·seq와 claimIds는 결과 검증 단계가 검사한다.
     """
     raw = content.get("questions")
     if not isinstance(raw, list):
@@ -248,7 +310,8 @@ def check_company_links(
 
     회사 정보와 연결한 질문은 질문 수(count)별 상한 COMPANY_LINKED_MAX개 이하여야 하고,
     연결한 항목 번호는 후보 항목이어야 한다(카드에 없는 회사 정보를 전제로 묻지 않음).
-    인재상 항목은 그 항목의 분류값과 인재상 기준이 같은 주장과만 연결할 수 있다(AI 명세 2장).
+    인재상 항목은 그 항목의 분류값과 인재상 기준이 같은 주장과만 연결할 수 있으므로,
+    인재상 항목에 연결한 질문은 근거 주장 중 하나 이상이 연결 후보여야 한다(AI 명세 2장).
     """
     by_id = {item.id: item for item in items}
     linked = [q for q in questions if q.company_item is not None]
@@ -256,7 +319,7 @@ def check_company_links(
         item = by_id.get(q.company_item or "")
         if item is None:
             raise PlanOutputError("questions.companyItem이 주어진 회사 항목이 아니다")
-        if item.claim_ids is not None and q.claim_id not in item.claim_ids:
+        if item.claim_ids is not None and not set(q.claim_ids) & set(item.claim_ids):
             raise PlanOutputError("questions.companyItem이 연결 후보가 아닌 주장과 연결되어 있다")
     if len(linked) > COMPANY_LINKED_MAX[count]:
         raise PlanOutputError(f"회사 정보와 연결한 질문은 0~{COMPANY_LINKED_MAX[count]}개여야 한다")
@@ -268,18 +331,25 @@ def regenerate_system(persona: Persona) -> str:
         "너는 지원자의 자기소개서 주장을 검증하는 면접 질문 하나를 다시 생성한다. "
         "주어진 주장에 없는 경험을 전제로 질문하지 않는다.\n"
         f"{_guide(persona)}"
-        "- claimId: 주장 목록에 있는 id 하나를 그대로 작성한다\n"
+        "- claimIds: 질문이 근거로 삼은 주장의 id를 주장 목록에서 그대로 작성한다(1개 이상). "
+        "여러 주장을 함께 근거로 삼을 때는 같은 문항의 주장만 작성한다\n"
         "- content: 지원자에게 묻는 질문 한 문장\n"
         "- criteria: 이 질문의 답변을 채점할 기준 한 줄. 좋은 답변이 갖춰야 할 내용을 작성한다\n"
-        'JSON으로만 답한다: {"question": {"content": str, "criteria": str, "claimId": str}}'
+        'JSON으로만 답한다: {"question": {"content": str, "criteria": str, "claimIds": [str]}}'
     )
 
 
 def build_regenerate_messages(
-    job: PlanJob, claims: Sequence[Claim], seq: int, item: CompanyItem | None = None
+    job: PlanJob,
+    claims: Sequence[Claim],
+    seq: int,
+    item: CompanyItem | None = None,
+    *,
+    reason: str,
 ) -> list[dict[str, str]]:
     """seq번 질문 하나를 다시 생성하는 메시지를 반환한다.
 
+    reason은 이전 질문의 근거 주장이 틀린 이유(claim_ids_problem)다.
     item은 이전 질문에 연결한 회사 항목이고, 다시 생성한 질문도 그 항목과 연결한다.
     회사 정보와 연결할 질문은 질문 전체를 생성할 때 이미 정했고, 회사 항목을 전달하면
     연결하지 않은 질문에 회사 정보가 포함될 수 있으므로 회사 항목을 전달하지 않는다.
@@ -288,8 +358,8 @@ def build_regenerate_messages(
     user = (
         f"회사: {job.company_name}\n직무: {job.job_title}\n\n"
         f"{_company([item] if item else [])}[주장]\n"
-        f"{claims_text(claims)}{_asked(job)}\n\n"
-        f"[다시 생성할 질문]\n{seq}번 질문. 이전 질문의 claimId가 주장 목록에 없었다. {link}"
+        f"{claims_text(claims, claim_items(job, claims))}{_asked(job)}\n\n"
+        f"[다시 생성할 질문]\n{seq}번 질문. 이전 질문의 {reason}. {link}"
     )
     return [
         {"role": "system", "content": regenerate_system(job.persona)},
@@ -298,14 +368,20 @@ def build_regenerate_messages(
 
 
 def request_question(
-    chat: Chat, job: PlanJob, claims: Sequence[Claim], seq: int, item: CompanyItem | None = None
+    chat: Chat,
+    job: PlanJob,
+    claims: Sequence[Claim],
+    seq: int,
+    item: CompanyItem | None = None,
+    *,
+    reason: str,
 ) -> Question:
     """GMS를 한 번 호출해 seq번 질문 하나를 다시 생성한다.
 
     seq는 다시 생성하는 질문의 자리이고 item은 연결할 회사 항목이므로
     GMS 출력과 관계없이 요청한 값을 사용한다.
     """
-    result = chat(build_regenerate_messages(job, claims, seq, item))
+    result = chat(build_regenerate_messages(job, claims, seq, item, reason=reason))
     question = result.content.get("question")
     if not isinstance(question, dict):
         raise PlanOutputError("question이 객체가 아니다")

@@ -206,10 +206,26 @@ def test_wrong_stored_claims_are_invalid(claims: Any) -> None:
 
 def test_parses_asked_questions_of_plan_job() -> None:
     """같은 지원서·같은 면접관의 면접에서 출제한 보관함 질문(AI 명세 2장 askedQuestions)."""
+    job = parse_job(
+        plan(
+            askedQuestions=[
+                {"content": "응답 시간을 줄인 과정은?", "claimIds": ["c1", "c2"], "claimId": "c1"}
+            ]
+        )
+    )
+
+    assert isinstance(job, PlanJob)
+    assert job.asked_questions == (AskedQuestion("응답 시간을 줄인 과정은?", ("c1", "c2")),)
+
+
+def test_asked_question_with_single_claim_id_is_one_claim_list() -> None:
+    """claimIds로 변경하기 전의 BE가 전송한 claimId 하나는
+    1개짜리 목록으로 읽는다(AI 명세 2장 전환 호환).
+    """
     job = parse_job(plan(askedQuestions=[{"content": "응답 시간을 줄인 과정은?", "claimId": "c1"}]))
 
     assert isinstance(job, PlanJob)
-    assert job.asked_questions == (AskedQuestion("응답 시간을 줄인 과정은?", "c1"),)
+    assert job.asked_questions == (AskedQuestion("응답 시간을 줄인 과정은?", ("c1",)),)
 
 
 def test_plan_job_without_asked_questions_has_none() -> None:
@@ -227,6 +243,10 @@ def test_plan_job_without_asked_questions_has_none() -> None:
         [{"content": " ", "claimId": "c1"}],
         [{"content": "질문"}],
         [{"content": "질문", "claimId": 1}],
+        [{"content": "질문", "claimIds": []}],
+        [{"content": "질문", "claimIds": "c1"}],
+        [{"content": "질문", "claimIds": ["c1", " "]}],
+        [{"content": "질문", "claimIds": [1]}],
     ],
 )
 def test_wrong_asked_questions_are_invalid(asked: Any) -> None:
