@@ -1,5 +1,5 @@
 // 기준: Figma [초안] G02 그룹 만들기(484:2318) · BE Swagger 10.1 그룹 만들기(Idempotency-Key)
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { Activity } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +7,7 @@ import { createGroup } from "@/lib/group/actions";
 import type { ApplicationListItem } from "@/types/api";
 
 import { GroupCreateForm } from "./group-create-form";
+import { flushPromises } from "@/test/flush";
 
 // 경계 mock: 서버 액션(10.1) · 연출 · 멱등 키 난수(순번으로 고정)
 vi.mock("@/lib/group/actions", () => ({ createGroup: vi.fn(async () => ({})) }));
@@ -74,7 +75,9 @@ describe("GroupCreateForm · G02 그룹 만들기", () => {
         fireEvent.click(screen.getByRole("radio", { name: "기획" }));
         fireEvent.click(screen.getByRole("radio", { name: "2명" }));
 
-        await act(async () => fireEvent.click(createButton()));
+        fireEvent.click(createButton());
+
+        await flushPromises();
 
         expect(createGroup).toHaveBeenCalledWith(
           {
@@ -101,7 +104,8 @@ describe("GroupCreateForm · G02 그룹 만들기", () => {
             initial={{ applicationId: 15, persona: "DEVIL", mode: "CHAT" }}
           />,
         );
-        await act(async () => fireEvent.click(createButton()));
+        fireEvent.click(createButton());
+        await flushPromises();
 
         expect(createGroup).toHaveBeenCalledWith(
           {
@@ -131,7 +135,8 @@ describe("GroupCreateForm · G02 그룹 만들기", () => {
 
         rerender(view("hidden"));
         rerender(view("visible"));
-        await act(async () => fireEvent.click(createButton()));
+        fireEvent.click(createButton());
+        await flushPromises();
 
         expect(vi.mocked(createGroup).mock.calls[0][0].applicationId).toBe(15);
       });
@@ -144,9 +149,12 @@ describe("GroupCreateForm · G02 그룹 만들기", () => {
           keySpent: true,
         });
         renderForm();
-        await act(async () => fireEvent.click(createButton()));
+        fireEvent.click(createButton());
+        await flushPromises();
 
-        await act(async () => fireEvent.click(createButton()));
+        fireEvent.click(createButton());
+
+        await flushPromises();
 
         expect(vi.mocked(createGroup).mock.calls.map(([, key]) => key)).toEqual(["key-1", "key-2"]);
       });
