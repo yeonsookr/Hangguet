@@ -605,7 +605,8 @@ def _merge_locations(
 
 
 _GROUP_FIELDS = ("roomName", "candidateIdentity", "segments")
-_GROUP_ROOM_ID = re.compile(r"[1-9][0-9]*")
+# ASCII: 다른 문자 체계의 숫자는 받지 않는다
+_GROUP_ROOM_ID = re.compile(r"[1-9]\d*", re.ASCII)
 
 
 def _group_recording(data: Mapping[str, Any], session_id: int) -> GroupRecording | None:

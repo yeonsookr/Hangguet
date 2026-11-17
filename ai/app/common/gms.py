@@ -215,21 +215,11 @@ class GmsClient:
         # 재시도마다 간격이 하나씩 필요하므로 횟수를 간격 목록에서 계산해 두 값이 어긋나지 않게 한다
         retries = len(self._retry_delays)
         for attempt in range(retries + 1):
-            try:
-                response = self._transport(payload)
-            except TimeoutError:
-                reason, wait = "timeout", None
-            except GmsConnectError:
-                reason, wait = "connect", None
-            else:
-                if 200 <= response.status < 300:
-                    ms = elapsed_ms(started, self._timer())
-                    log.info("GMS 호출 완료 ms=%d attempts=%d", ms, attempt + 1)
-                    return response
-                if not _retryable(response.status):
-                    self._log_failure(started, attempt + 1)
-                    raise GmsUnavailableError(f"GMS 오류 응답 {response.status}")
-                reason, wait = str(response.status), _retry_after(response.headers)
+            response, reason, wait = self._send_once(payload, started, attempt)
+            if response is not None:
+                ms = elapsed_ms(started, self._timer())
+                log.info("GMS 호출 완료 ms=%d attempts=%d", ms, attempt + 1)
+                return response
             if attempt == retries:
                 break
             # 서버가 대기 시간을 지정하면 그 값이 처리량 제한 해제 시점이므로 우선한다
@@ -238,6 +228,28 @@ class GmsClient:
             self._sleep(delay)
         self._log_failure(started, retries + 1)
         raise GmsUnavailableError(f"GMS 호출 {retries + 1}회 실패")
+
+    def _send_once(
+        self, payload: dict[str, Any], started: float, attempt: int
+    ) -> tuple[HttpResponse | None, str, float | None]:
+        """한 번 보낸다. 성공하면 응답을 반환한다.
+
+        재시도할 실패면 (None, 실패 이유, 서버가 지정한 대기 시간)을 반환한다.
+
+        재시도할 수 없는 오류 응답이면 GmsUnavailableError를 발생시킨다.
+        """
+        try:
+            response = self._transport(payload)
+        except TimeoutError:
+            return None, "timeout", None
+        except GmsConnectError:
+            return None, "connect", None
+        if 200 <= response.status < 300:
+            return response, "", None
+        if not _retryable(response.status):
+            self._log_failure(started, attempt + 1)
+            raise GmsUnavailableError(f"GMS 오류 응답 {response.status}")
+        return None, str(response.status), _retry_after(response.headers)
 
     def _log_failure(self, started: float, attempts: int) -> None:
         ms = elapsed_ms(started, self._timer())

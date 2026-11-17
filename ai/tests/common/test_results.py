@@ -430,7 +430,9 @@ def test_group_rejection_has_group_id_instead_of_session_id() -> None:
 def test_group_rejection_needs_reason() -> None:
     redis = FakeRedis()
 
+    publisher = make(redis)
+
     with pytest.raises(ValueError, match="reason"):
-        make(redis).publish_group_rejection(12, {})
+        publisher.publish_group_rejection(12, {})
 
     assert redis.calls == 0

@@ -179,8 +179,8 @@ class RoomInfoTracker:
             return None
         try:
             info = parse_room_info(metadata)
-        except RoomInfoError as e:
-            log.error("방 정보를 읽지 못해 버린다: %s", e)
+        except RoomInfoError:
+            log.exception("방 정보를 읽지 못해 버린다")
             return None
         if self.latest is not None and info.turn_version <= self.latest.turn_version:
             return None

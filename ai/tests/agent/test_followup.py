@@ -92,7 +92,8 @@ def test_late_generation_uses_call_that_waits_past_limit(late: bool) -> None:
 
     asyncio.run(GmsFollowups(chat, late_chat).generate(Persona.DUCK, BASE, "답변", late=late))
 
-    assert (len(chat.messages), len(late_chat.messages)) == ((0, 1) if late else (1, 0))
+    counts = (len(chat.messages), len(late_chat.messages))
+    assert counts == ((0, 1) if late else (1, 0))
 
 
 @pytest.mark.parametrize(
@@ -201,8 +202,10 @@ def test_group_followup_not_needed_is_none() -> None:
     ],
 )
 def test_group_followup_failure_is_followup_error(outcome: Any) -> None:
+    judge = GmsGroupFollowups(FakeChat(outcome)).judge(Persona.DEVIL, BASE, "답변")
+
     with pytest.raises(FollowupError):
-        asyncio.run(GmsGroupFollowups(FakeChat(outcome)).judge(Persona.DEVIL, BASE, "답변"))
+        asyncio.run(judge)
 
 
 def test_group_judge_needs_gms_key_and_waits_within_decision_time(

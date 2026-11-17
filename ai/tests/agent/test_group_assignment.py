@@ -124,8 +124,10 @@ def test_assignment_without_kind_is_individual() -> None:
     ],
 )
 def test_wrong_group_assignment_is_rejected(changes: dict[str, Any]) -> None:
+    raw = group_json(**changes)
+
     with pytest.raises(AssignmentError):
-        parse_assignment(group_json(**changes))
+        parse_assignment(raw)
 
 
 @pytest.mark.parametrize(

@@ -259,8 +259,6 @@ class GroupInterviewRunner:
         reactions: Callable[[int], ReactionStream | None] = lambda _session_id: None,
         praises: Mapping[Praise, SpeechAudio] | None = None,
         followups: GroupFollowupJudge | None = None,
-        monotonic_ms: Callable[[], int] = _monotonic_ms,
-        clock: Callable[[], datetime] = _now,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """send(받는 사람 참가자 이름, RPC 메서드, 본문)로 면접방 메시지를 보낸다.
@@ -283,8 +281,8 @@ class GroupInterviewRunner:
         self._reactions = reactions
         self._praises = praises
         self._followups = followups
-        self._ms = monotonic_ms
-        self._clock = clock
+        self._ms = _monotonic_ms
+        self._clock = _now
         self._sleep = sleep
         self._identities = {p.identity for p in assignment.participants}
         self._tracker = tracker
@@ -485,32 +483,44 @@ class GroupInterviewRunner:
             return
         if phase in (GroupPhase.ASKING, GroupPhase.SPEAKING, GroupPhase.ANSWERING):
             self._subscribe_to(turn.session_id)
-        key = self._work_key
-        same_turn = key is not None and key[1:3] == (turn.session_id, turn.seq)
+        work = self._work_of(turn)
         if phase is GroupPhase.ASKING:
-            # 만든 꼬리질문은 그 사람의 FOLLOWUP 차례가 아닌 차례가 오면 버린다(AI 명세 6.7)
-            followup = self._held.get(turn.session_id) if turn.kind is TurnKind.FOLLOWUP else None
-            self._held = {} if followup is None else {turn.session_id: followup}
-            # 같은 차례라도 ASKING이 다시 오면(이탈 뒤 다시 묻기) 처음부터 다시 말한다
-            if not (
-                same_turn and key is not None and key[0] == "ask" and key[3] == info.turn_version
-            ):
-                await self._start("ask", turn, info, self._ask(turn))
+            await self._follow_asking(turn, info, work)
         elif phase is GroupPhase.SPEAKING:
-            if not (same_turn and key is not None and key[0] == "ask"):
+            if work != "ask":
                 await self._stop_work()
         elif phase is GroupPhase.ANSWERING:
-            if not (same_turn and key is not None and key[0] == "answer"):
-                if self._video:
-                    await self._start("answer", turn, info, self._answer(turn))
-                else:
-                    await self._stop_work()
+            if work != "answer":
+                await self._follow_answering(turn, info)
         elif phase is GroupPhase.DECIDING:
             # 화상은 BE가 답변을 저장해야 DECIDING이 오므로 답변 작업에는 마무리(판단 재료 저장 ·
             # submitted · 칭찬)만 남았다. 끊으면 판단 재료가 없어지므로 끝나게 둔다
-            if not (same_turn and key is not None and key[0] == "answer"):
+            if work != "answer":
                 await self._stop_work()
             self._decide(turn)
+        else:
+            await self._stop_work()
+
+    def _work_of(self, turn: Turn) -> str | None:
+        """지금 하는 작업이 이 차례의 것이면 그 종류(ask · answer), 아니면 None이다."""
+        key = self._work_key
+        if key is None or key[1:3] != (turn.session_id, turn.seq):
+            return None
+        return key[0]
+
+    async def _follow_asking(self, turn: Turn, info: RoomInfo, work: str | None) -> None:
+        # 만든 꼬리질문은 그 사람의 FOLLOWUP 차례가 아닌 차례가 오면 버린다(AI 명세 6.7)
+        followup = self._held.get(turn.session_id) if turn.kind is TurnKind.FOLLOWUP else None
+        self._held = {} if followup is None else {turn.session_id: followup}
+        # 같은 차례라도 ASKING이 다시 오면(이탈 뒤 다시 묻기) 처음부터 다시 말한다
+        key = self._work_key
+        if work == "ask" and key is not None and key[3] == info.turn_version:
+            return
+        await self._start("ask", turn, info, self._ask(turn))
+
+    async def _follow_answering(self, turn: Turn, info: RoomInfo) -> None:
+        if self._video:
+            await self._start("answer", turn, info, self._answer(turn))
         else:
             await self._stop_work()
 
@@ -738,22 +748,8 @@ class GroupInterviewRunner:
         collected: CapturedAnswer | None = None
         ended_at: datetime | None = None
         try:
-            while answering.finish is None:
-                if identity not in self._present:
-                    # 답변 중 퇴장하면 그 답변을 버린다(AI 명세 6.5 · 6.7)
-                    return
-                if capturing.done():
-                    self._stt_failed(answering, capturing, session)
-                    break
-                deadline = self._deadline_ms(turn)
-                if deadline is not None and self._ms() >= deadline:
-                    if not self._time_limit(answering):
-                        return
-                    break
-                await self._wait(answering, capturing, deadline)
-                step_deadline = next_deadline(answering.state)
-                if step_deadline is not None and self._ms() >= step_deadline:
-                    self._tick(answering)
+            if not await self._until_finished(turn, answering, capturing, session):
+                return
             ended_at = self._clock()
             session.stop()
             collected = await self._collect(capturing, session)
@@ -774,6 +770,30 @@ class GroupInterviewRunner:
             self._answer_arrived.set()
             self._notify(answering, AnswerState.SUBMITTED)
             self._schedule_praise(turn, reactions)
+
+    async def _until_finished(
+        self,
+        turn: Turn,
+        answering: _Answering,
+        capturing: asyncio.Task[Any],
+        session: CaptureSession,
+    ) -> bool:
+        """답변이 끝날 때까지 기다린다. 답변을 버려야 하면 False다."""
+        while answering.finish is None:
+            if answering.identity not in self._present:
+                # 답변 중 퇴장하면 그 답변을 버린다(AI 명세 6.5 · 6.7)
+                return False
+            if capturing.done():
+                self._stt_failed(answering, capturing, session)
+                return True
+            deadline = self._deadline_ms(turn)
+            if deadline is not None and self._ms() >= deadline:
+                return self._time_limit(answering)
+            await self._wait(answering, capturing, deadline)
+            step_deadline = next_deadline(answering.state)
+            if step_deadline is not None and self._ms() >= step_deadline:
+                self._tick(answering)
+        return True
 
     def _time_limit(self, answering: _Answering) -> bool:
         """마감이다. 말한 게 있어 TIME_LIMIT으로 내면 True, 낼 게 없으면 False다."""
@@ -855,8 +875,8 @@ class GroupInterviewRunner:
                 return await self._deliver(
                     answering.session_id, finished, self._version(), ended_at
                 )
-            except ResultPublishError as e:
-                log.error("답변 전달 실패: %s", e, extra={"seq": answering.seq})
+            except ResultPublishError:
+                log.exception("답변 전달 실패", extra={"seq": answering.seq})
                 self._apply(answering, SubmitFailed())
                 self._notify(answering, AnswerState.SUBMIT_FAILED)
                 while answering.state.phase is Phase.SUBMIT_FAILED:

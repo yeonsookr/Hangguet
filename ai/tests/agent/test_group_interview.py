@@ -284,7 +284,8 @@ class Harness:
             }
         )
         info = self.tracker.update(metadata)
-        assert info is not None and self.runner is not None
+        assert info is not None
+        assert self.runner is not None
         self.runner.room_info_changed(info)
 
     def results(self, result_type: ResultType) -> list[dict[str, Any]]:
@@ -548,8 +549,9 @@ def test_submit_is_taken_only_from_current_answerer_and_question() -> None:
 
         assert json.loads(submit("candidate-56", payload(56, 3))) == {"accepted": False}
         assert json.loads(submit("candidate-55", payload(55, 2))) == {"accepted": False}
+        empty_answer = payload(55, 3)
         with pytest.raises(rtc.RpcError) as empty:
-            submit("candidate-55", payload(55, 3))
+            submit("candidate-55", empty_answer)
         assert empty.value.code == AnswerSubmitError.EMPTY_ANSWER
         session.speak()
         assert json.loads(submit("candidate-55", payload(55, 3))) == {"accepted": True}
@@ -935,7 +937,8 @@ def test_video_followup_is_judged_with_delivered_answer_and_asked_on_followup_tu
         await until(lambda: len(h.results(ResultType.QUESTION_SPOKEN)) == 2)
 
     h = run_with_judge(scenario, FOLLOWUP)
-    assert h.followups is not None and h.followups.calls == [("자기소개", "답변")]
+    assert h.followups is not None
+    assert h.followups.calls == [("자기소개", "답변")]
     decided = h.results(ResultType.FOLLOWUP_DECIDED)[0]
     assert (decided["needed"], decided["content"], decided["promptVersion"]) == (
         True,
@@ -972,7 +975,8 @@ def test_chat_followup_waits_for_final_answer_from_be() -> None:
         await until(lambda: len(h.results(ResultType.FOLLOWUP_DECIDED)) == 2)
 
     h = run_with_judge(scenario, None, mode="CHAT")
-    assert h.followups is not None and h.followups.calls == [("자기소개", "최종 답변")]
+    assert h.followups is not None
+    assert h.followups.calls == [("자기소개", "최종 답변")]
     first, again = h.results(ResultType.FOLLOWUP_DECIDED)
     assert first == again
     assert first["needed"] is False
@@ -1001,7 +1005,8 @@ def test_wrong_group_answer_is_ignored(payload: str, monkeypatch: pytest.MonkeyP
 
     h = run_with_judge(scenario, FOLLOWUP, mode="CHAT")
     # 최종 답변을 받지 못해 판단하지 못했으므로 필요 없음이다
-    assert h.followups is not None and h.followups.calls == []
+    assert h.followups is not None
+    assert h.followups.calls == []
     assert h.results(ResultType.FOLLOWUP_DECIDED)[0]["needed"] is False
 
 
@@ -1126,5 +1131,6 @@ def test_decision_arriving_before_answer_wrap_up_still_judges_answer() -> None:
         await until(lambda: ("candidate-55", "submitted") in h.states())
 
     h = run_with_judge(scenario, FOLLOWUP)
-    assert h.followups is not None and h.followups.calls == [("자기소개", "답변")]
+    assert h.followups is not None
+    assert h.followups.calls == [("자기소개", "답변")]
     assert h.results(ResultType.FOLLOWUP_DECIDED)[0]["needed"] is True
