@@ -241,6 +241,8 @@ services:
     environment:
       # 꼬리질문(GMS). 없으면 미리 생성한 질문으로 진행한다
       <<: [*livekit-env, *gms-env]
+      # 시연용: 꼬리질문을 끄고 미리 생성한 질문 5개로만 진행한다(질답이 미리 해 둔 면접과 같아지도록). 시연 뒤 이 줄을 지운다
+      LLM_API_KEY: ""
       LIVEKIT_AGENT_NAME: a301-interviewer
       SONIOX_API_KEY: ${SONIOX_API_KEY:-}
       SONIOX_STT_MODEL: ${SONIOX_STT_MODEL:-stt-rt-v6}

@@ -62,6 +62,14 @@ describe("TopBar · 면접 위 막대", () => {
         expect(screen.getByText("질문 3 / 5")).toBeDefined();
       });
 
+      it("답한 직후 answeredCount가 아직 늘지 않았어도 질문 번호가 뒤로 가지 않는다", () => {
+        const { rerender } = render(<TopBar session={SESSION} question={QUESTION} />);
+
+        rerender(<TopBar session={{ ...SESSION, answeredCount: 2 }} question={null} />);
+
+        expect(screen.getByText("질문 3 / 5")).toBeDefined();
+      });
+
       it("화면을 숨기면 면접관 · 진행 표시를 숨기고 [면접 종료]만 남긴다", () => {
         render(<TopBar session={SESSION} question={QUESTION} uiHidden />);
 

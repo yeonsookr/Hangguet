@@ -200,8 +200,9 @@ def test_unknown_talent_criterion_name_is_kept() -> None:
     ],
 )
 def test_wrong_stored_claims_are_invalid(claims: Any) -> None:
+    raw = plan(claims=claims)
     with pytest.raises(InvalidJobError, match="claims"):
-        parse_job(plan(claims=claims))
+        parse_job(raw)
 
 
 def test_parses_asked_questions_of_plan_job() -> None:
@@ -250,8 +251,9 @@ def test_plan_job_without_asked_questions_has_none() -> None:
     ],
 )
 def test_wrong_asked_questions_are_invalid(asked: Any) -> None:
+    raw = plan(askedQuestions=asked)
     with pytest.raises(InvalidJobError, match="askedQuestions"):
-        parse_job(plan(askedQuestions=asked))
+        parse_job(raw)
 
 
 # 기준: AI 명세 2장 questionCount(그룹 면접의 개인 맞춤 질문이면 2, 없으면 5)
@@ -265,8 +267,9 @@ def test_reads_question_count_of_plan_job(value: Any, expected: int) -> None:
 
 @pytest.mark.parametrize("value", [0, 1, 3, 6, "2", 2.0, True])
 def test_other_question_count_is_invalid(value: Any) -> None:
+    raw = plan(questionCount=value)
     with pytest.raises(InvalidJobError, match="questionCount"):
-        parse_job(plan(questionCount=value))
+        parse_job(raw)
 
 
 def test_parses_extract_claims_job() -> None:
@@ -884,21 +887,24 @@ def test_personal_merge_recording_job_has_no_group() -> None:
 @pytest.mark.parametrize("missing", ["roomName", "candidateIdentity", "segments"])
 def test_group_merge_without_all_group_fields_is_invalid(missing: str) -> None:
     """일부만 있으면 개인·그룹 중 어느 규칙으로 합칠지 알 수 없다."""
+    raw = group_merge(**{missing: ...})
     with pytest.raises(InvalidJobError, match="모두 있어야"):
-        parse_job(group_merge(**{missing: ...}))
+        parse_job(raw)
 
 
 @pytest.mark.parametrize("room", ["interview-12", "group-", "group-0", "group-1a", "group-12/"])
 def test_group_merge_with_wrong_room_name_is_invalid(room: str) -> None:
+    raw = group_merge(roomName=room, rawPrefix=f"recordings/raw/{room}/1/")
     with pytest.raises(InvalidJobError, match="roomName"):
-        parse_job(group_merge(roomName=room, rawPrefix=f"recordings/raw/{room}/1/"))
+        parse_job(raw)
 
 
 @pytest.mark.parametrize("identity", ["candidate-56", "candidate-550", "candidate", "interviewer"])
 def test_group_merge_of_other_participant_is_invalid(identity: str) -> None:
     """다른 참가자의 트랙으로 이 면접의 녹화를 만들지 않는다(AI 명세 7장)."""
+    raw = group_merge(candidateIdentity=identity)
     with pytest.raises(InvalidJobError, match="candidateIdentity"):
-        parse_job(group_merge(candidateIdentity=identity))
+        parse_job(raw)
 
 
 @pytest.mark.parametrize(
@@ -907,8 +913,9 @@ def test_group_merge_of_other_participant_is_invalid(identity: str) -> None:
 )
 def test_group_raw_prefix_of_other_room_is_invalid(raw_prefix: str) -> None:
     """그룹 면접은 roomName의 그룹 위치만 읽는다(AI 명세 7장)."""
+    raw = group_merge(rawPrefix=raw_prefix)
     with pytest.raises(InvalidJobError, match="rawPrefix"):
-        parse_job(group_merge(rawPrefix=raw_prefix))
+        parse_job(raw)
 
 
 START, END = "2026-11-13T14:00:00+09:00", "2026-11-13T14:01:00+09:00"
@@ -931,8 +938,9 @@ START, END = "2026-11-13T14:00:00+09:00", "2026-11-13T14:01:00+09:00"
     ],
 )
 def test_wrong_segments_are_invalid(segments: Any) -> None:
+    raw = group_merge(segments=segments)
     with pytest.raises(InvalidJobError, match="segments"):
-        parse_job(group_merge(segments=segments))
+        parse_job(raw)
 
 
 def test_touching_segments_are_valid() -> None:

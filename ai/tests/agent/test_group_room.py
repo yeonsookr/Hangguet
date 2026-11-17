@@ -97,7 +97,8 @@ def test_tracker_keeps_only_newer_version() -> None:
     assert tracker.update("") is None
     newer = tracker.update(room_json(18))
 
-    assert newer is not None and tracker.latest is newer
+    assert newer is not None
+    assert tracker.latest is newer
 
 
 def test_server_time_is_moved_to_agent_clock() -> None:

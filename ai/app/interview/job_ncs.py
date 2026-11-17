@@ -14,6 +14,13 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+# 여러 직무 묶음이 함께 쓰는 세분류(NCS 이름 그대로)
+_APP_SW = "응용SW엔지니어링"
+_DB_ENGINEERING = "DB엔지니어링"
+_UI_UX = "UI/UX엔지니어링"
+_DATA_ARCHITECTURE = "데이터아키텍처"
+_IT_SYSTEM_ADMIN = "IT시스템관리"
+
 
 @dataclass(frozen=True)
 class JobGroup:
@@ -48,7 +55,7 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
             "소프트웨어엔지니어",
             "software",
         ),
-        ("응용SW엔지니어링", "SW아키텍처", "DB엔지니어링"),
+        (_APP_SW, "SW아키텍처", _DB_ENGINEERING),
     ),
     JobGroup(
         "프론트엔드",
@@ -64,12 +71,12 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
             "fullstack",
             "full-stack",
         ),
-        ("UI/UX엔지니어링", "응용SW엔지니어링"),
+        (_UI_UX, _APP_SW),
     ),
     JobGroup(
         "앱",
         ("안드로이드", "android", "ios", "앱", "모바일", "mobile", "flutter", "크로스플랫폼"),
-        ("응용SW엔지니어링", "UI/UX엔지니어링"),
+        (_APP_SW, _UI_UX),
     ),
     JobGroup(
         "AI",
@@ -79,7 +86,7 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
     JobGroup(
         "데이터",
         ("데이터엔지니어", "데이터사이언티스트", "데이터분석", "빅데이터", "bi", "data"),
-        ("빅데이터분석", "빅데이터플랫폼구축", "데이터아키텍처", "빅데이터운영·관리"),
+        ("빅데이터분석", "빅데이터플랫폼구축", _DATA_ARCHITECTURE, "빅데이터운영·관리"),
     ),
     JobGroup(
         "클라우드·인프라",
@@ -99,7 +106,7 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
             "클라우드인프라스트럭쳐엔지니어링",
             "클라우드솔루션아키텍처",
             "인프라스트럭쳐아키텍처구축",
-            "IT시스템관리",
+            _IT_SYSTEM_ADMIN,
             "NW엔지니어링",
         ),
     ),
@@ -114,20 +121,20 @@ JOB_GROUPS: tuple[JobGroup, ...] = (
         ("보안엔지니어링", "정보보호관리·운영", "정보보호진단·분석", "보안사고분석대응"),
     ),
     JobGroup("QA", ("qa", "테스트", "품질"), ("IT테스트", "IT품질보증")),
-    JobGroup("DBA", ("dba", "데이터베이스", "database"), ("DB엔지니어링", "데이터아키텍처")),
+    JobGroup("DBA", ("dba", "데이터베이스", "database"), (_DB_ENGINEERING, _DATA_ARCHITECTURE)),
     JobGroup(
         "IT기획·PM",
         ("it기획", "서비스기획", "pm", "프로덕트매니저", "product manager", "개발매니저"),
         ("정보기술기획", "SW제품기획", "IT프로젝트관리"),
     ),
-    JobGroup("기술지원", ("기술지원", "it운영"), ("IT기술지원", "IT시스템관리")),
+    JobGroup("기술지원", ("기술지원", "it운영"), ("IT기술지원", _IT_SYSTEM_ADMIN)),
 )
 
 # 세분류별 능력단위. 질문 생성 모델이 지원 직무가 실제로 담당할 일을 판단하는 데 사용한다.
 # 온디바이스AIoT는 NCS 공식 사이트에 능력단위가 아직 없다
 COMPETENCY_UNITS: Mapping[str, tuple[str, ...]] = {
     # 20.01.02.02
-    "응용SW엔지니어링": (
+    _APP_SW: (
         "요구사항 확인",
         "데이터 입출력 구현",
         "통합 구현",
@@ -171,7 +178,7 @@ COMPETENCY_UNITS: Mapping[str, tuple[str, ...]] = {
         "SW아키텍처 문서화",
     ),
     # 20.01.02.04
-    "DB엔지니어링": (
+    _DB_ENGINEERING: (
         "데이터베이스 요구사항 분석",
         "개념데이터 모델링",
         "논리 데이터베이스 설계",
@@ -185,7 +192,7 @@ COMPETENCY_UNITS: Mapping[str, tuple[str, ...]] = {
         "SQL작성",
     ),
     # 20.01.02.07
-    "UI/UX엔지니어링": (
+    _UI_UX: (
         "UI/UX 환경 분석",
         "UI/UX 계획 수립",
         "사용자 리서치",
@@ -273,7 +280,7 @@ COMPETENCY_UNITS: Mapping[str, tuple[str, ...]] = {
         "빅데이터 플랫폼 테스트",
     ),
     # 20.01.02.11
-    "데이터아키텍처": (
+    _DATA_ARCHITECTURE: (
         "데이터 아키텍처 구축 계획 수립",
         "데이터 거버넌스 수립",
         "데이터 아키텍처 요구사항 분석",
@@ -335,7 +342,7 @@ COMPETENCY_UNITS: Mapping[str, tuple[str, ...]] = {
         "인프라스트럭쳐 관리체계 수립",
     ),
     # 20.01.03.01
-    "IT시스템관리": (
+    _IT_SYSTEM_ADMIN: (
         "IT시스템 운영 기획",
         "IT시스템 자원획득관리",
         "IT시스템 서비스 수준관리",

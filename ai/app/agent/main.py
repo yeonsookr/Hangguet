@@ -454,13 +454,6 @@ async def run_group_interview(
         )
         return await delivery.deliver(finished)
 
-    def subscribe(session_id: int) -> None:
-        target = group_candidate(session_id)
-        for participant in room.remote_participants.values():
-            for pub in participant.track_publications.values():
-                if pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
-                    pub.set_subscribed(participant.identity == target)
-
     async def broadcast_reaction(_destination: str, payload: str) -> None:
         # 리액션은 방의 지원자 모두에게 보낸다. 누구 차례인지는 본문의 sessionId로 안다(AI 명세 6.7)
         await asyncio.gather(
@@ -503,7 +496,7 @@ async def run_group_interview(
         ),
         deliver,
         tracker,
-        subscribe=subscribe,
+        subscribe=functools.partial(_subscribe_only, room),
         reactions=per_participant(reactions),
         praises=load_praises() if assignment.persona is Persona.DUCK else None,
         followups=group_followup_judge(common),
@@ -516,6 +509,15 @@ async def run_group_interview(
         _watch_group_room(cleanup, room, runner, tracker, impressions, video=video)
         await runner.run()
         await closed.wait()
+
+
+def _subscribe_only(room: rtc.Room, session_id: int) -> None:
+    """그룹 면접에서 그 사람 마이크만 구독한다."""
+    target = group_candidate(session_id)
+    for participant in room.remote_participants.values():
+        for pub in participant.track_publications.values():
+            if pub.source == rtc.TrackSource.SOURCE_MICROPHONE:
+                pub.set_subscribed(participant.identity == target)
 
 
 def _watch_group_room(
