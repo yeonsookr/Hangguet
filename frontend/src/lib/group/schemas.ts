@@ -2,8 +2,7 @@ import { z } from "zod";
 
 import { MODE_VALUES } from "@/lib/interview/modes";
 import { PERSONA_VALUES } from "@/lib/interview/personas";
-import { idSchema } from "@/lib/interview/schemas";
-import { ANSWER_TEXT_MAX } from "@/lib/interview/schemas";
+import { ANSWER_TEXT_MAX, idSchema } from "@/lib/interview/schemas";
 import type { AnswerDraftRequest, GroupCreateRequest, GroupJoinRequest } from "@/types/api";
 
 import { JOB_CATEGORY_VALUES } from "./job-categories";

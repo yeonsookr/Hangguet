@@ -145,27 +145,34 @@ function AttitudeTrend({
             stroke="var(--color-brand)"
             strokeWidth={2}
             fill="url(#attitude-fill)"
-            dot={(props: { cx?: number; cy?: number; index?: number }) =>
-              props.index === lastIndex && !dimmed ? (
-                <circle
-                  key="now"
-                  cx={props.cx}
-                  cy={props.cy}
-                  r={3.5}
-                  fill="var(--color-brand)"
-                  stroke="rgb(14,16,22)"
-                  strokeWidth={2}
-                />
-              ) : (
-                <g key={props.index} />
-              )
-            }
+            dot={<NowDot lastIndex={lastIndex} dimmed={dimmed} />}
             activeDot={false}
             isAnimationActive={false}
           />
         </AreaChart>
       </ResponsiveContainer>
     </div>
+  );
+}
+
+/** 선의 오른쪽 끝(지금) 점. recharts가 점마다 cx · cy · index를 넣어 복제한다 */
+function NowDot({
+  cx,
+  cy,
+  index,
+  lastIndex,
+  dimmed,
+}: Readonly<{ cx?: number; cy?: number; index?: number; lastIndex: number; dimmed: boolean }>) {
+  if (index !== lastIndex || dimmed) return <g />;
+  return (
+    <circle
+      cx={cx}
+      cy={cy}
+      r={3.5}
+      fill="var(--color-brand)"
+      stroke="rgb(14,16,22)"
+      strokeWidth={2}
+    />
   );
 }
 
