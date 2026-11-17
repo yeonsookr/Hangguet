@@ -99,7 +99,7 @@ class QuestionPoolAssignerTest {
                 new QuestionPoolItem(
                         application,
                         persona,
-                        new PlanQuestion(1, content, "기준", "c1", companyItem, null),
+                        new PlanQuestion(1, content, "기준", List.of("c1"), companyItem, null),
                         promptVersion,
                         "gms-test");
         em.persist(item);

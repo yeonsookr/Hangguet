@@ -684,8 +684,8 @@ class FrontendContractTest {
                                                 "질문" + seq,
                                                 "criteria",
                                                 "기준" + seq,
-                                                "claimId",
-                                                "c1"))
+                                                "claimIds",
+                                                List.of("c1")))
                         .toList(),
                 "promptVersion",
                 "plan-v1",
@@ -904,8 +904,8 @@ class FrontendContractTest {
                                                 "질문" + seq,
                                                 "criteria",
                                                 "기준",
-                                                "claimId",
-                                                "c1"))
+                                                "claimIds",
+                                                List.of("c1")))
                         .toList(),
                 "promptVersion",
                 "plan-v1",

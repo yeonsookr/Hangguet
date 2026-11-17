@@ -1208,7 +1208,7 @@ class InterviewSessionIntegrationTest {
                     .append(seq)
                     .append(",\"content\":\"질문")
                     .append(seq)
-                    .append("\",\"criteria\":\"기준\",\"claimId\":\"c1\"}");
+                    .append("\",\"criteria\":\"기준\",\"claimIds\":[\"c1\"]}");
         }
         jdbc.update(
                 "INSERT INTO interview_plans (session_id, claims, questions, prompt_version,"
@@ -1272,8 +1272,9 @@ class InterviewSessionIntegrationTest {
     private void poolQuestion(long applicationId, String content, Map<String, Object> companyItem) {
         jdbc.update(
                 "INSERT INTO question_pool_items (application_id, persona, content, criteria,"
-                        + " claim_id, company_item, prompt_version, model_version, created_at)"
-                        + " VALUES (?, 'DEVIL', ?, '기준', 'c1', CAST(? AS jsonb), 'plan-v8',"
+                        + " claim_ids, company_item, prompt_version, model_version, created_at)"
+                        + " VALUES (?, 'DEVIL', ?, '기준', CAST('[\"c1\"]' AS jsonb),"
+                        + " CAST(? AS jsonb), 'plan-v8',"
                         + " 'gms-test', now())",
                 applicationId,
                 content,

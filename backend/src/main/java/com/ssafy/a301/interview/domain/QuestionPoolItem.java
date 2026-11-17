@@ -13,6 +13,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Map;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -49,9 +50,10 @@ public class QuestionPoolItem {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String criteria;
 
-    // 질문이 파고드는 주장 id
-    @Column(name = "claim_id", length = 50)
-    private String claimId;
+    // 질문이 근거로 삼은 주장 id 목록(AI 명세 2장). 주장 id로 조회하지 않으므로 목록 그대로 저장한다
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "claim_ids", columnDefinition = "jsonb")
+    private List<String> claimIds;
 
     // 질문을 연결한 회사 항목. 받은 객체 그대로 둔다(폐기 기준에서 카드 항목과 비교한다, AI 명세 2장). 연결하지 않은 질문은 null
     @JdbcTypeCode(SqlTypes.JSON)
@@ -82,7 +84,7 @@ public class QuestionPoolItem {
         this.persona = persona;
         this.content = question.content();
         this.criteria = question.criteria();
-        this.claimId = question.claimId();
+        this.claimIds = question.claimIds();
         this.companyItem = question.companyItem();
         this.promptVersion = promptVersion;
         this.modelVersion = modelVersion;
@@ -97,6 +99,6 @@ public class QuestionPoolItem {
 
     /** 면접 계획의 질문으로. seq는 배정한 자리다 */
     public PlanQuestion toPlanQuestion(int seq) {
-        return new PlanQuestion(seq, content, criteria, claimId, companyItem, id);
+        return new PlanQuestion(seq, content, criteria, claimIds, companyItem, id);
     }
 }
