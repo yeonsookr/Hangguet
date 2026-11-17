@@ -117,6 +117,7 @@ describe("결과 · 다시보기", () => {
           questionId: 301,
           seq: 1,
           question: "1분 자기소개",
+          content: "안녕하세요, 저는…",
           grade: "GOOD",
           goodPoint: "핵심 경험을 1분 안에 정리했어요",
           improvePoint: "지원 동기가 마지막에 짧게만 나왔어요",
@@ -124,7 +125,7 @@ describe("결과 · 다시보기", () => {
       ],
     } satisfies Omit<ResultResponse, "mode" | "speechMetrics" | "sessionScores" | "answers"> & {
       sessionScores: Pick<ResultResponse["sessionScores"][number], "criterion" | "grade">[];
-      answers: Omit<ResultResponse["answers"][number], "content" | "score">[];
+      answers: Omit<ResultResponse["answers"][number], "score">[];
     };
     return pact
       .addInteraction()
@@ -140,7 +141,12 @@ describe("결과 · 다시보기", () => {
         }),
       )
       .executeTest(
-        asMember(async () => expect(await getResult(55)).toMatchObject({ status: "ok" })),
+        asMember(async () =>
+          expect(await getResult(55)).toMatchObject({
+            status: "ok",
+            data: { answers: [{ content: result.answers[0].content }] },
+          }),
+        ),
       );
   });
 

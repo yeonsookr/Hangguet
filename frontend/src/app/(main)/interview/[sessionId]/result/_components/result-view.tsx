@@ -22,7 +22,7 @@ export function ResultView({ result }: Readonly<{ result: ResultResponse }>) {
       <div className="mx-auto flex w-full max-w-[912px] flex-1 flex-col gap-8 px-4 pt-9 pb-10">
         <ResultSummary result={result} />
         <CriteriaScores scores={result.sessionScores} />
-        <QuestionFeedback sessionId={result.id} answers={result.answers} />
+        <QuestionFeedback answers={result.answers} />
         <div ref={end} aria-hidden className="h-px" />
       </div>
       <ResultActionBar
