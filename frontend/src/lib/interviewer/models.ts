@@ -28,6 +28,8 @@ export interface InterviewerLook {
   background?: string;
   /** 배경에 맞춘 조명. 없으면 기본 조명 */
   lights?: SceneLights;
+  /** 고개 끄덕임 각도 배율. 없으면 1 */
+  nodScale?: number;
 }
 
 /** 면접관별 배경 효과(기획 메모 S06: 배경 씬은 페르소나별 — 악마 = 번개 폭풍, 커피챗 = 카페, 오리 = 호수 물가) */
@@ -46,6 +48,8 @@ const DUCK_LIGHTS: SceneLights = {
 const LOOKS = {
   DEVIL: {
     headBone: "DEF-spine.006",
+    // 사용자 결정(2026-11-17): 악마 면접관은 점잖아 보이도록 다른 면접관의 절반 크기로 끄덕인다
+    nodScale: 0.5,
     model: {
       glb: "/interview/devil/interviewer.glb",
       glbBytes: 12_555_468,

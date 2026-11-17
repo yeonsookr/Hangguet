@@ -7,6 +7,7 @@ import { Activity, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { interviewerLook } from "@/lib/interviewer/models";
+import { listeningNodPitch, reactionFrame } from "@/lib/interviewer/reaction";
 import type {
   QuestionMessage,
   ReactionMessage,
@@ -120,6 +121,17 @@ const blinks = (scene: FakeScene) =>
   scene.setFace.mock.calls.map(([face]) => face.blink).filter((blink) => blink !== undefined);
 const headMoved = (scene: FakeScene) =>
   scene.setHead.mock.calls.some(([pitch, roll]) => pitch !== 0 || roll !== 0);
+/**
+ * 지금부터 고개를 그린 각도(pitch)와 그린 시각을 모은다.
+ * 그린 시각으로 원래 각도를 다시 계산해 비교하기 위함이다.
+ */
+function drawnPitches(scene: FakeScene) {
+  const drawn: { pitch: number; at: number }[] = [];
+  scene.setHead.mockImplementation((pitch: number) => {
+    drawn.push({ pitch, at: performance.now() });
+  });
+  return drawn;
+}
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -284,6 +296,22 @@ describe("InterviewerStage · 면접관 3D 장면", () => {
         expect(lastEmotion(scene)).toEqual({ emotion: "neutral", emotionWeight: 0 });
       });
 
+      it.each([
+        { persona: "DEVIL" as Persona, scale: 0.5 },
+        { persona: "COFFEE_CHAT" as Persona, scale: 1 },
+      ])("'$persona'는 끄덕임 반응을 원래 각도의 $scale배로 그린다", async ({ persona, scale }) => {
+        const feedback = reaction(NOD);
+        const { scene } = await ready(<InterviewerStage persona={persona} feedback={feedback} />);
+        const drawn = drawnPitches(scene);
+
+        advance(600);
+
+        expect(drawn.some(({ pitch }) => pitch !== 0)).toBe(true);
+        drawn.forEach(({ pitch, at }) =>
+          expect(pitch).toBeCloseTo(reactionFrame(feedback, at).pitch * scale),
+        );
+      });
+
       it("동작 클립 면접관은 리액션에 고개를 직접 돌리지 않는다", async () => {
         const { scene } = await ready(<InterviewerStage persona="DUCK" feedback={reaction(NOD)} />);
 
@@ -407,6 +435,22 @@ describe("InterviewerStage · 면접관 3D 장면", () => {
         const moved = scene.setHead.mock.calls.length;
         advance(5000);
         expect(scene.setHead).toHaveBeenCalledTimes(moved);
+      });
+
+      it.each([
+        { persona: "DEVIL" as Persona, scale: 0.5 },
+        { persona: "COFFEE_CHAT" as Persona, scale: 1 },
+      ])("'$persona'는 원래 각도의 $scale배로 끄덕인다", async ({ persona, scale }) => {
+        const listening = speech();
+        const { scene } = await ready(<InterviewerStage persona={persona} listening={listening} />);
+        const drawn = drawnPitches(scene);
+
+        advance(1600);
+
+        expect(drawn.some(({ pitch }) => pitch !== 0)).toBe(true);
+        drawn.forEach(({ pitch, at }) =>
+          expect(pitch).toBeCloseTo(listeningNodPitch(listening, at) * scale),
+        );
       });
 
       it("동작 클립 면접관은 1초 뒤 끄덕임 동작을 한 번 한다", async () => {

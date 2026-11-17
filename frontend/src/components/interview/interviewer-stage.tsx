@@ -58,7 +58,7 @@ function reactionActive(shown: ReactionSnapshot | null): boolean {
 function playReaction(
   current: InterviewerScene,
   shown: ReactionSnapshot | null,
-  options: { reduce: boolean | null; clipped: boolean; onEnd: () => void },
+  options: { reduce: boolean | null; clipped: boolean; nodScale: number; onEnd: () => void },
 ): () => void {
   const reaction = shown?.message.reaction;
   if (!shown || !reaction) return () => {};
@@ -84,7 +84,7 @@ function playReaction(
     const now = performance.now();
     const next = reactionFrame(shown, now);
     current.setFace({ emotion: next.emotion, emotionWeight: next.emotionWeight });
-    if (!options.clipped) current.setHead(next.pitch, next.roll);
+    if (!options.clipped) current.setHead(next.pitch * options.nodScale, next.roll);
     if (now < shown.receivedAt + duration) frame = requestAnimationFrame(draw);
   };
   frame = requestAnimationFrame(draw);
@@ -99,6 +99,7 @@ function playListeningNod(
   current: InterviewerScene,
   listening: ListeningActivity,
   clipped: boolean,
+  nodScale: number,
 ): () => void {
   const startAt = listening.speechAt + LISTENING_PAUSE_MS;
   const endAt = startAt + LISTENING_NOD_DURATION_MS;
@@ -109,7 +110,7 @@ function playListeningNod(
     ? () => current.nod()
     : () => {
         const now = performance.now();
-        current.setHead(listeningNodPitch(listening, now), 0);
+        current.setHead(listeningNodPitch(listening, now) * nodScale, 0);
         if (now < endAt) frame = requestAnimationFrame(draw);
       };
   const remaining = startAt - performance.now();
@@ -144,6 +145,7 @@ export function InterviewerStage({
   const look = interviewerLook(persona);
   // 동작 클립 면접관(오리)은 고개를 직접 돌리지 않고 동작(말하기 · 끄덕임)을 재생한다
   const clipped = !!look?.model.clips;
+  const nodScale = look?.nodScale ?? 1;
   const container = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<StageState>("loading");
   const reduce = useReducedMotion();
@@ -219,15 +221,17 @@ export function InterviewerStage({
     // '리액션 중인가'는 리액션의 남은 시간보다 먼저 잰다(나중에 재면 그 사이 끝난 리액션과 끄덕임이 함께 시작된다).
     const reacting = reactionActive(shown);
     const stops: (() => void)[] = [];
-    if (!speaking) stops.push(playReaction(current, shown, { reduce, clipped, onEnd: reset }));
+    if (!speaking) {
+      stops.push(playReaction(current, shown, { reduce, clipped, nodScale, onEnd: reset }));
+    }
     if (!speaking && !reduce && listening && !reacting) {
-      stops.push(playListeningNod(current, listening, clipped));
+      stops.push(playListeningNod(current, listening, clipped, nodScale));
     }
     return () => {
       stops.forEach((stop) => stop());
       reset();
     };
-  }, [state, feedback, speaking, listening, reduce, clipped]);
+  }, [state, feedback, speaking, listening, reduce, clipped, nodScale]);
 
   // 립싱크. 질문 음성이 시작되면 받은 때부터 LIP_SYNC_DELAY_MS 뒤를 0으로 글자별 입 모양을 바꾸고, 끝나면 입을 닫는다.
   // 음성이 끝나거나(ended · failed) 다른 질문이 오면 효과를 다시 실행해 입을 닫는다.
